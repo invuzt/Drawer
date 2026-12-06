@@ -64,6 +64,8 @@ jobs:
           RUST_BACKTRACE: 1
           CARGO_APK_RELEASE_KEYSTORE: /home/runner/.android/debug.keystore
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
+          # Statically link C++ stdlib to avoid runtime libc++_shared symbol mismatches.
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: "-C link-arg=-static-libstdc++"
         run: |
           # Force relink when NDK/toolchain changes (cargo cache may keep old .so).
           cargo clean -p drawer-rust --release --target aarch64-linux-android || true

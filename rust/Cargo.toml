@@ -22,8 +22,6 @@ package = "dev.ender.drawer.rust"
 build_targets = ["aarch64-linux-android"]
 apk_name = "drawer-rust"
 strip = "strip"
-# Bundle NDK C++ runtime required by Rust/Slint native libs.
-include_cplusplus_shared = true
 # Launcher needs to see installed apps.
 # QUERY_ALL_PACKAGES is the simplest for a personal launcher prototype.
 [[package.metadata.android.uses_permission]]
