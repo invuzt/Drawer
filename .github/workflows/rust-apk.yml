@@ -70,7 +70,8 @@ jobs:
         id: find
         run: |
           set -e
-          APK=$(find target -name '*.apk' | head -n 1)
+          APK=$(find target -name '*.apk' ! -name '*-unaligned.apk' | head -n 1)
+          if [ -z "$APK" ]; then APK=$(find target -name '*.apk' | head -n 1); fi
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
           echo "Found: $APK"
           ls -lh "$APK"
