@@ -36,7 +36,7 @@ jobs:
         id: ndk
         uses: nttld/setup-ndk@v1
         with:
-          ndk-version: r27c
+          ndk-version: r28c
           add-to-path: false
           link-to-sdk: true
 
@@ -64,7 +64,10 @@ jobs:
           RUST_BACKTRACE: 1
           CARGO_APK_RELEASE_KEYSTORE: /home/runner/.android/debug.keystore
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
-        run: cargo apk2 build --lib --target aarch64-linux-android --release
+        run: |
+          # Force relink when NDK/toolchain changes (cargo cache may keep old .so).
+          cargo clean -p drawer-rust --release --target aarch64-linux-android || true
+          cargo apk2 build --lib --target aarch64-linux-android --release
 
       - name: Find APK
         id: find
