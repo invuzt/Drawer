@@ -1,0 +1,38 @@
+name: Native APK (MVP)
+
+on:
+  push:
+    branches: [native]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: Build native APK (arm64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v4
+
+      - name: Get Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle :app:assembleRelease
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: drawer-native-arm64
+          path: native/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
