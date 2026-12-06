@@ -50,12 +50,21 @@ jobs:
           path: ~/.android/debug.keystore
           key: android-debug-keystore-v1
 
-      - name: Build APK (arm64, debug-signed)
+      - name: Prepare debug keystore
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build APK (arm64, debug-signed, release-opt)
         env:
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           RUST_BACKTRACE: 1
-        run: cargo apk2 build --lib --target aarch64-linux-android
+          CARGO_APK_RELEASE_KEYSTORE: /home/runner/.android/debug.keystore
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
+        run: cargo apk2 build --lib --target aarch64-linux-android --release
 
       - name: Find APK
         id: find
