@@ -138,7 +138,6 @@ class MainActivity : AppCompatActivity() {
         appsView.layoutManager = GridLayoutManager(this, 4)
         appsView.adapter = appAdapter
         appsView.itemAnimator = null
-        appsView.setHasFixedSize(true)
         appsView.setItemViewCacheSize(20)
 
         loadPrefs()
