@@ -384,6 +384,19 @@ class AppLocalizationsEs extends AppLocalizations {
   String get system => 'Sistema';
 
   @override
+  String get homeApp => 'App de inicio';
+
+  @override
+  String get homeAppOn => 'Drawer es tu app de inicio';
+
+  @override
+  String get homeAppOff => 'Hacer que Drawer sea tu app de inicio';
+
+  @override
+  String get homeAppFailed =>
+      'No se pudieron abrir los ajustes de la app de inicio.';
+
+  @override
   String get hideFromRecents => 'Ocultar de Recientes';
 
   @override
@@ -530,6 +543,16 @@ class AppLocalizationsEs extends AppLocalizations {
   @override
   String get setUpWallpaperBody =>
       'El cristal necesita una imagen de tu fondo de pantalla. También puedes añadirla más tarde en Ajustes › Apariencia.';
+
+  @override
+  String get setUpHomeTitle => '¿Hacer que Drawer sea tu app de inicio?';
+
+  @override
+  String get setUpHomeBody =>
+      'Android te pedirá que lo confirmes. Drawer se abrirá al pulsar Inicio, en lugar de tu launcher.';
+
+  @override
+  String get setAsDefault => 'Establecer como predeterminada';
 
   @override
   String get wallpaperChangedTitle => 'Tu fondo de pantalla ha cambiado';

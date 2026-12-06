@@ -38,8 +38,10 @@ void main() {
 
   testWidgets('App page frame times', (tester) async {
     final store = await startUp(state: await _copyOfState());
-    // A first start would ask for a picture of the wallpaper, over the page that is timed.
+    // A first start would ask for a picture of the wallpaper, and to be the Home app, over
+    // the page that is timed.
     store.wallpaperAsked();
+    store.homeAsked();
     final saved = store.appearance;
     final level = GlassLevel.values.asNameMap()[const String.fromEnvironment('PERF_GLASS')];
     final timed = level == null ? saved : saved.copyWith(level: level);

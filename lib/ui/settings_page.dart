@@ -323,6 +323,16 @@ class SettingsPage extends StatelessWidget {
             ),
           ]),
           section(header: tr.system, [
+            ValueListenableBuilder<bool>(
+              valueListenable: Native.home,
+              builder: (context, home, _) => GlassListTile(
+                leading: settingIcon(CupertinoIcons.house_fill, CupertinoColors.systemGreen),
+                title: Text(tr.homeApp),
+                subtitle: Text(home ? tr.homeAppOn : tr.homeAppOff),
+                trailing: GlassListTile.chevron,
+                onTap: () => makeHomeApp(context),
+              ),
+            ),
             toggle(
               tr.hideFromRecents,
               store.hideFromRecents,
@@ -720,6 +730,41 @@ Future<void> captureWallpaper(BuildContext context, DrawerStore store) async {
   } finally {
     capturingWallpaper = false;
   }
+}
+
+/// Asks Android to make Drawer the Home app (see [Native.requestHome]): its own question on
+/// Android 10 and later, the Home app screen in Settings before that. Android alone makes the
+/// choice.
+Future<void> makeHomeApp(BuildContext context) async {
+  final root = Navigator.of(context).context;
+  try {
+    await Native.requestHome();
+  } on PlatformException {
+    if (root.mounted) toast(root, tr.homeAppFailed, type: GlassToastType.error);
+  }
+}
+
+/// Offers to make Drawer the Home app, at the first start, so that it opens when Home is
+/// pressed. Once: it is in Settings › System afterwards.
+Future<void> offerHomeSetup(BuildContext context) async {
+  final root = Navigator.of(context).context;
+  // Asked once ([once]): kept open when the user leaves, say for Android's own settings.
+  final answer = await once(
+    showGlassDialog<bool>(
+      root,
+      title: tr.setUpHomeTitle,
+      message: tr.setUpHomeBody,
+      actions: [
+        GlassDialogAction(label: tr.notNow, onPressed: () => Navigator.pop(root)),
+        GlassDialogAction(
+          label: tr.setAsDefault,
+          isPrimary: true,
+          onPressed: () => Navigator.pop(root, true),
+        ),
+      ],
+    ),
+  );
+  if (answer == true && root.mounted) await makeHomeApp(root);
 }
 
 /// Asks for a picture of the wallpaper, at the first start: to capture it, to choose a

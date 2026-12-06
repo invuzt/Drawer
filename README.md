@@ -9,11 +9,12 @@
   <a href="https://github.com/EnderDragonEP/Drawer/releases"><img src="https://img.shields.io/github/downloads/EnderDragonEP/Drawer/total?label=downloads" alt="Downloads"></a>
 </p>
 
-Drawer is an app drawer for Android that works alongside whichever launcher you use. It sorts your apps into categories for you, so any app is a tap or two away, and it wears iOS's Liquid Glass look. Built with Flutter, inspired by Smart Launcher 6.
+Drawer is an app drawer for Android that works alongside whichever launcher you use, or as the Home app itself. It sorts your apps into categories for you, so any app is a tap or two away, and it wears iOS's Liquid Glass look. Built with Flutter, inspired by Smart Launcher 6.
 
 ## Features
 
 - 🗂️ **Automatic categories**: Communication, Internet, Games, Media, Utilities and Settings, sorted offline. New apps are sorted as they're installed.
+- 🏠 **Home app**: Drawer can be Android's Home app, so pressing Home opens it, with your apps on the home screen.
 - 🫧 **Liquid Glass**: bars, buttons, menus, sheets, dialogs and folders in iOS 27-style glass from [liquid_glass_widgets](https://pub.dev/packages/liquid_glass_widgets), over a picture of your wallpaper.
 - 👍 **Move icons down**: keeps the icons within reach of your thumb, as Smart Launcher does.
 - 🧭 **Category bar**: along the bottom or at either side. Tap a category, swipe between pages, or drag the bar's lens along it to flip through them.
@@ -43,7 +44,7 @@ Drawer is an app drawer for Android that works alongside whichever launcher you 
   </thead>
   <tbody>
     <tr>
-      <td valign="top"><img src=".asset/screenshot-settings-full.png" alt="Settings, from top to bottom: Appearance and Icon pack; Layout, with Columns, Category bar position, Stack apps from bottom, Move icons down, Icon labels and Categories label; Gestures, with Search apps by index and Gesture support; System, with Hide from Recents; Backup, with Export backup, Import backup and Import from Smart Launcher; About, with the GitHub repository and the third-party notices; and the version" width="260"></td>
+      <td valign="top"><img src=".asset/screenshot-settings-full.png" alt="Settings, from top to bottom: Appearance and Icon pack; Layout, with Columns, Category bar position, Stack apps from bottom, Move icons down, Icon labels and Categories label; Gestures, with Search apps by index and Gesture support; System, with Home app and Hide from Recents; Backup, with Export backup, Import backup and Import from Smart Launcher; About, with the GitHub repository and the third-party notices; and the version" width="260"></td>
       <td valign="top"><img src=".asset/screenshot-appearance-full.png" alt="Settings › Appearance, from top to bottom: Light and Dark previews, Automatic and Material You; the Liquid Glass sample, its clear-to-tinted slider and Glass folders; Wallpaper, with the picture, Capture, Choose a picture instead, Blur and its slider, Dark Appearance Dims Wallpaper and Ask when the wallpaper changes; and Glass quality: Best, Balanced or Fast" width="260"></td>
     </tr>
   </tbody>
@@ -58,10 +59,11 @@ Drawer is an app drawer for Android that works alongside whichever launcher you 
    - `universal`: any of them, if you're not sure, though it's nearly three times as big.
 
    Or get it from [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=drawer), an app store for open-source apps, which installs the same APK from Releases and tells you when there's a new version. You can also build the APK yourself (see [Build](#build)), or install it over USB with `flutter install`.
-2. Drawer isn't a launcher, so keep your home screen as it is. Put Drawer's icon in the dock, or, if your launcher can open an app with a gesture (a swipe up, say), set that gesture to open Drawer.
+2. Put Drawer's icon in the dock, or, if your launcher can open an app with a gesture (a swipe up, say), set that gesture to open Drawer. Drawer can also be your Home app, so pressing Home opens it: **⋯ › Settings › System › Home app** (see [Home app](#home-app)).
 3. The first time Drawer opens, it:
    - sorts your apps into categories (see [Auto sorting](#auto-sorting));
    - asks for a picture of your wallpaper, for the glass to blur and bend. **Capture** shows a screen with nothing but the wallpaper and keeps one frame of it, once Android has asked you to allow the capture. **Choose a picture** takes a screenshot of your home screen, or your wallpaper image, instead. **Not now** leaves it for later, in **⋯ › Settings › Appearance**.
+   - offers to make Drawer your Home app, once. **Not now** leaves it for **⋯ › Settings › System**.
 4. Coming from Smart Launcher? Make a backup in its settings. Then, in Drawer, go to **⋯ › Settings › Backup › Import from Smart Launcher** and pick the `.slbk` file. Your categories, folders and icon order come over as they were.
 5. Open an app. 🎉
 
@@ -75,9 +77,22 @@ Drawer is an app drawer for Android that works alongside whichever launcher you 
 | Take an app out of a folder | Drag it out of the open folder, and drop it where it goes |
 | Rename a category or change its icon | Long press it in the bar, or long press its name above the icons |
 | Open the quick menu | Tap the category's name |
-| Close Drawer | Pull it down, or press Back |
+| Close Drawer | Pull it down, or press Back (as the Home app, neither closes it) |
 
 Pulling down to close is **Gesture support** in Settings (on by default). Closed, Drawer keeps running in the background, so it opens again at once. Leave it any way (Home, another app, the screen turned off) and it closes whatever was open over the apps, so it's on its apps when you come back: a folder, Settings, the ⋯ menu, a popup, search, a letter's apps. Not for a screen it opened and waits for (a file picker, the wallpaper capture, the Share or Translate of selected text): you come back to where you were. **Hide from Recents** (on by default) keeps it off the Recents screen once you leave it, just like a launcher's app page. Everything else is in **⋯**: Add folder, Add category, sorting, Edit categories, Reorder apps, Hidden apps and **Settings**.
+
+## Home app
+
+Drawer can be your Home app, so that pressing Home opens it, with your apps on the home screen:
+
+1. **⋯ › Settings › System › Home app**.
+2. Android asks you to confirm, in its own dialog on Android 10 and later, or with the Home app screen in Android's settings before that. Pick Drawer there.
+
+Drawer is then what Home opens, from anywhere, and your launcher is no longer the home screen. Home goes back to your apps from Settings or a folder, as it goes to the home screen. Back and pulling down have nothing behind to close to, so the drawer stays open.
+
+To go back to your launcher, choose it again in Android's Home app settings. Uninstalling Drawer while it is the Home app leaves Android asking for another one.
+
+The first time Drawer opens it offers to be your Home app, once. **⋯ › Settings › System** shows whether it is, and asks again if not.
 
 ## The category bar
 
@@ -194,7 +209,7 @@ Pinned shortcuts, web apps and archived apps aren't imported yet, because Drawer
 ## Limitations
 
 - Android only, 8.0 or later.
-- Drawer is an app you open, not a launcher. It doesn't replace your home screen, and your launcher decides how Drawer's window animates as it opens.
+- Drawer is an app you open over your launcher, or your Home app, if you make it so (see [Home app](#home-app)). As an app, your launcher decides how Drawer's window animates as it opens.
 - Pinned shortcuts, web apps and archived apps aren't listed. Neither is a private space (Android 15), which Android only shows to the default launcher.
 - The glass sees a picture of your wallpaper, not the wallpaper itself. A live wallpaper is a still frame behind the glass, and a new wallpaper has to be captured again (Drawer asks).
 - The glass is heavy on older phones. On a Galaxy S10, a page of 40 glass folders scrolls at about a third of the frame rate of 40 plain ones. Turning **Glass folders** off helps, and so does **Balanced** quality, which ran better there than **Fast**. Making lots of small glass surfaces cheap is up to liquid_glass_widgets.
@@ -246,7 +261,7 @@ Android only updates an app with an APK signed with the same key. The APKs on [R
 
 ## Uninstalling
 
-Uninstall Drawer in Android's settings. That deletes its data, so export a backup first if you want to keep it. Drawer doesn't touch your launcher or home screen, so there's nothing else to undo.
+Uninstall Drawer in Android's settings. That deletes its data, so export a backup first if you want to keep it. If Drawer is your Home app, Android asks for another one when it's gone; it changes nothing else on your home screen.
 
 ## Offline and privacy
 
@@ -301,6 +316,8 @@ On the phone itself, in [Termux](https://termux.dev):
 ```
 
 `build.sh` uses the Flutter and Android toolchain that `~/build.sh --setup` sets up.
+
+To build on GitHub's machines instead, push the repository and open **Actions › Android APK › Run workflow** (it also runs on every push to `main`, and on pull requests). A run on a pull request keeps one APK, for 64-bit ARM phones, which is nearly every phone since 2017; a push to `main`, or a run started by hand, keeps the same four APKs as above. Either is the run's `drawer-apks` artifact, from the run's page. Without the release key they are signed with a debug key that the workflow keeps from one run to the next, so they install over each other, but not over a release (see above). To sign them with Drawer's release key, add the repository secrets `KEYSTORE_BASE64` (the `.jks` file, base64-encoded), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`. The workflow pins Flutter 3.47.8, in `.github/workflows/android.yml`; a second job, `checks`, runs `flutter analyze` and `flutter test` beside the build, and does not hold the APKs up.
 
 The launcher icon is drawn by `python3 tool/make_icon.py` (with Pillow), which writes it into `android/app/src/main/res`. It's a 3×3 grid of rounded app tiles in rainbow order (the drawer, sorted by color) on a dark indigo gradient. It's an adaptive icon, with a monochrome layer for themed icons. Add `--preview sheet.png` to see it in several launcher shapes and sizes.
 
@@ -375,7 +392,7 @@ lib/
     glass.dart             where the app's settings meet liquid_glass_widgets
     covering.dart          tells the App page when something comes over it
 android/app/src/main/kotlin/dev/ender/drawer/
-  MainActivity.kt          the bridge to Dart, file pickers, the Back gesture edge, crash reports
+  MainActivity.kt          the bridge to Dart, file pickers, the Home app request, the Back gesture edge, crash reports
   Apps.kt                  lists apps in every profile, draws and caches icons, launches apps
   IconPacks.kt             reads icon packs
   SmartLauncherBackup.kt   reads the database out of a .slbk backup
@@ -399,6 +416,7 @@ AGENTS.md                  for coding agents: how to work on Drawer (CLAUDE.md p
 <summary>The interesting parts</summary>
 
 - **No plugins.** The Android side is seven Kotlin files behind method and event channels. The one package, liquid_glass_widgets, is pure Dart and shaders.
+- **Android alone makes Drawer the Home app.** An app can't make itself one: Drawer declares a Home intent filter in the manifest, and asks Android. From Android 10 that is `RoleManager.ROLE_HOME`, which shows Android's own one-tap question; before it, the Home app screen in Settings. Android changes it, and tells Drawer when it is back (`homeChanged`), so Settings › System and Back follow. As the Home app, pressing Home while Drawer is in front comes to it as a new Home intent (`onNewIntent`), and it closes what is open over the apps.
 - **All the glass is the package's.** The title bar's buttons are `GlassIconButton`s and the search field is a `GlassSearchBar`. The ⋯ menu and other sheets are `GlassModalSheet`s, and dialogs and toasts are `GlassDialog` and `GlassToast`. Settings uses `GlassGroupedSection`, `GlassListTile`, `GlassSwitch`, `GlassSlider` and `GlassSegmentedControl`. The bar along the bottom is `GlassTabBar.bottom`, and the index strip, popups and folders are `GlassContainer`s, set up in `lib/ui/glass.dart`. Glass comes and goes with `GlassMaterializeTransition`.
 - **The bar along the bottom gets help from the app.** The package's bar knows taps and drags. Dropping an icon on a category, holding one over it to open it, and long pressing one are handled by the app, in a slot over each category (`CategorySlot`) that lets every other touch through. The app also draws the names (`TabFace`), since the bar doesn't shorten long ones. The bar only reports where a drag ends, so the app follows the finger itself to open categories along the way (`_CategoryBarState`).
 - **The bar at a side is the app's own.** Turned on its side, the package's tab bar comes out bent: its glass doesn't turn with it. Its upright widgets don't fit either: the segmented control takes six segments at most, and the vertical tab bar has no names and a lens that bends nothing. So `lib/ui/side_bar.dart` puts the package's `AnimatedGlassIndicator` (the pill and lens of its own bars) on a strip of glass, with its lens optics (`IndicatorLensOptics`), its jelly springs (`IndicatorJellyBuilder`) and its `GlassGlow`. It moves to the bottom bar's measures: 4% bigger under a finger, a lens 11 dp longer and 8 dp wider than the pill, and the icon under it 16% bigger. Since the app places the lens itself, it can pull the lens out of the bar as the index strip. `IndicatorJellyBuilder` isn't exported, so it's imported from `package:liquid_glass_widgets/utils/indicator_jelly.dart`. That's the one place the app reaches past the package's front door; if an update moves the file, the build fails there.

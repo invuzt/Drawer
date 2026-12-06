@@ -252,6 +252,12 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
   /// MainActivity.kt), from where it opens again.
   void _close() {
     if (_closing) return;
+    // As the Home app there is no screen behind to close to: the App page is the home
+    // screen. A pull springs back, and Back does nothing, as on a launcher's home screen.
+    if (Native.home.value) {
+      if (_pull.value > 0) _animatePull(0);
+      return;
+    }
     _closing = true;
     _animatePull(MediaQuery.sizeOf(context).height).then((_) async {
       await _leave(picture: false);
@@ -327,7 +333,8 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
   /// screen turned off), so that it is on its apps when they come back.
   ///
   /// Called as they leave ([Native.onLeft]), so that the picture Android keeps of the drawer,
-  /// which it shows first when the drawer is back, is of its apps. Not for a screen the drawer
+  /// which it shows first when the drawer is back, is of its apps; and when Home is pressed as
+  /// the Home app ([Native.onHome]), as Home leads to the home screen. Not for a screen the drawer
   /// opened and waits for (a file picker, the wallpaper's capture): Android does not tell of
   /// those, and the answer goes to what is open. Nor while a dialog is open that says or asks
   /// something only once ([onceDialogOpen]): it would be lost.
@@ -371,6 +378,16 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
     store.wallpaperAsked();
     if (store.appearance.wallpaper != null) return;
     await offerWallpaperSetup(context, store);
+  }
+
+  /// At the first start: offers to make Drawer the Home app, so that it opens when Home is
+  /// pressed. Once: it is in Settings › System afterwards.
+  Future<void> _offerHome() async {
+    if (!store.askForHome) return;
+    store.homeAsked();
+    if (await Native.checkHome()) return;
+    if (!mounted) return;
+    await offerHomeSetup(context);
   }
 
   // ---- One picture of the page, while something comes over it ----
@@ -473,6 +490,7 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
     IconCache.instance.onColor = store.iconColor;
     Native.onShown = _onShown;
     Native.onLeft = _backToApps;
+    Native.onHome = _backToApps;
     store.beforeLaunch = _leave;
     store.launchFailed = _comeBack;
     // Apps from last time are already in the store: show them now, refresh behind.
@@ -484,6 +502,7 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
       final crash = await Native.lastCrash().catchError((Object _) => null);
       if (crash != null && mounted) await showLastCrash(context, crash);
       if (mounted) await _offerWallpaper();
+      if (mounted) await _offerHome();
       _checkWallpaper();
     });
     _changes = Native.packageChanges.listen((package) {
@@ -507,6 +526,7 @@ class _DrawerPageState extends State<DrawerPage> with TickerProviderStateMixin, 
     _stay?.cancel();
     Native.onShown = null;
     Native.onLeft = null;
+    Native.onHome = null;
     if (store.beforeLaunch == _leave) store.beforeLaunch = null;
     if (store.launchFailed == _comeBack) store.launchFailed = null;
     store.away.value = false;

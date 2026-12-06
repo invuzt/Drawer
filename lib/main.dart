@@ -33,6 +33,8 @@ Future<DrawerStore> startUp({File? state}) async {
     ),
   );
   IconCache.instance.size = iconSize;
+  // Whether Drawer is Android's Home app, for Settings › System and for Back.
+  await Native.checkHome();
 
   final store = DrawerStore(file: state ?? File('${await Native.dataDir()}/drawer.json'));
   await store.load();

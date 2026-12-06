@@ -384,6 +384,19 @@ class AppLocalizationsFr extends AppLocalizations {
   String get system => 'Système';
 
   @override
+  String get homeApp => 'Appli d\'accueil';
+
+  @override
+  String get homeAppOn => 'Drawer est votre appli d\'accueil';
+
+  @override
+  String get homeAppOff => 'Faire de Drawer votre appli d\'accueil';
+
+  @override
+  String get homeAppFailed =>
+      'Impossible d\'ouvrir les réglages de l\'appli d\'accueil.';
+
+  @override
   String get hideFromRecents => 'Masquer des applis récentes';
 
   @override
@@ -534,6 +547,16 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get setUpWallpaperBody =>
       'Le verre a besoin d\'une image de votre fond d\'écran. Vous pouvez aussi l\'ajouter plus tard dans Paramètres › Apparence.';
+
+  @override
+  String get setUpHomeTitle => 'Faire de Drawer votre appli d\'accueil ?';
+
+  @override
+  String get setUpHomeBody =>
+      'Android vous demandera de confirmer. Drawer s\'ouvrira alors quand vous appuierez sur Accueil, à la place de votre lanceur.';
+
+  @override
+  String get setAsDefault => 'Définir par défaut';
 
   @override
   String get wallpaperChangedTitle => 'Votre fond d\'écran a changé';
