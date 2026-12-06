@@ -1,5 +1,6 @@
 package dev.ender.drawer.nativeapp
 
+import android.animation.ValueAnimator
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
@@ -12,11 +13,14 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -24,6 +28,7 @@ import com.google.android.material.color.DynamicColors
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
+import kotlin.math.abs
 
 data class AppEntry(
     val id: String,
@@ -44,16 +49,39 @@ class MainActivity : AppCompatActivity() {
     private lateinit var homeBtn: TextView
     private lateinit var sortBtn: TextView
     private lateinit var menuBtn: TextView
+    private lateinit var homeAppsView: RecyclerView
+    private lateinit var homeHint: TextView
+    private lateinit var homeTitle: TextView
+    private lateinit var drawerPageView: View
+    private lateinit var homePageView: View
 
     private val allApps = mutableListOf<AppEntry>()
     private var query: String = ""
     private var sortMode: SortMode = SortMode.RECENT
     private var hidden: MutableSet<String> = linkedSetOf()
     private var iconSizeDp: Int = 54
+    private val homeIds = mutableListOf<String>()
+
+    // Horizontal two-page pager: offset 0 = Drawer, pageWidth = Home (to the left).
+    private var pageWidthPx: Int = 0
+    private var pageOffsetPx: Float = 0f
+    private var isHomePage: Boolean = false
+    private var pageAnimator: ValueAnimator? = null
+    private var downX: Float = 0f
+    private var downY: Float = 0f
+    private var startOffsetPx: Float = 0f
+    private var draggingPage: Boolean = false
+    private var touchSlopPx: Int = 0
 
     private val appAdapter = AppsAdapter(
         onClick = { launchApp(it) },
         onLongClick = { showAppMenu(it) },
+        iconSizeDp = { iconSizeDp }
+    )
+
+    private val homeAdapter = AppsAdapter(
+        onClick = { launchApp(it) },
+        onLongClick = { showHomeAppMenu(it) },
         iconSizeDp = { iconSizeDp }
     )
 
@@ -82,6 +110,30 @@ class MainActivity : AppCompatActivity() {
         homeBtn = findViewById(R.id.homeBtn)
         sortBtn = findViewById(R.id.sortBtn)
         menuBtn = findViewById(R.id.menuBtn)
+        homeAppsView = findViewById(R.id.homeApps)
+        homeHint = findViewById(R.id.homeHint)
+        homeTitle = findViewById(R.id.homeTitle)
+        drawerPageView = findViewById(R.id.drawerPage)
+        homePageView = findViewById(R.id.homePage)
+
+        homeAppsView.layoutManager = GridLayoutManager(this, 4)
+        homeAppsView.adapter = homeAdapter
+        homeAppsView.itemAnimator = null
+
+        pageWidthPx = resources.displayMetrics.widthPixels
+        touchSlopPx = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        applyPageOffset()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isHomePage) {
+                    snapToPage(false)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
 
         appsView.layoutManager = GridLayoutManager(this, 4)
         appsView.adapter = appAdapter
@@ -125,7 +177,120 @@ class MainActivity : AppCompatActivity() {
             .getOrDefault(SortMode.RECENT)
         hidden = (prefs.getStringSet("hidden", emptySet()) ?: emptySet()).toMutableSet()
         iconSizeDp = prefs.getInt("icon_size_dp", 54).coerceIn(40, 72)
+        homeIds.clear()
+        val savedHome = prefs.getString("home_apps", "") ?: ""
+        if (savedHome.isNotEmpty()) {
+            homeIds.addAll(savedHome.split(",").filter { it.isNotEmpty() })
+        }
     }
+
+    private fun saveHome() {
+        prefs.edit().putString("home_apps", homeIds.joinToString(",")).apply()
+    }
+
+    private fun applyPageOffset() {
+        if (pageWidthPx <= 0) return
+        drawerPageView.translationX = pageOffsetPx
+        homePageView.translationX = pageOffsetPx - pageWidthPx.toFloat()
+    }
+
+    private fun snapToPage(home: Boolean) {
+        pageAnimator?.cancel()
+        val target = if (home) pageWidthPx.toFloat() else 0f
+        isHomePage = home
+        val from = pageOffsetPx
+        if (from == target) {
+            applyPageOffset()
+            return
+        }
+        pageAnimator = ValueAnimator.ofFloat(from, target).apply {
+            duration = 260L
+            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+            addUpdateListener { anim ->
+                pageOffsetPx = anim.animatedValue as Float
+                applyPageOffset()
+            }
+            start()
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pageAnimator?.cancel()
+                downX = ev.x
+                downY = ev.y
+                startOffsetPx = pageOffsetPx
+                draggingPage = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x - downX
+                val dy = ev.y - downY
+                if (!draggingPage && abs(dx) > touchSlopPx && abs(dx) > abs(dy) * 1.4f) {
+                    draggingPage = true
+                    val cancel = MotionEvent.obtain(ev.downTime, ev.eventTime, MotionEvent.ACTION_CANCEL, ev.x, ev.y, ev.metaState)
+                    super.dispatchTouchEvent(cancel)
+                    cancel.recycle()
+                }
+                if (draggingPage) {
+                    pageOffsetPx = (startOffsetPx + dx).coerceIn(0f, pageWidthPx.toFloat())
+                    applyPageOffset()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (draggingPage) {
+                    draggingPage = false
+                    snapToPage(pageOffsetPx > pageWidthPx * 0.35f)
+                    return true
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun refreshHome() {
+        val byId = allApps.associateBy { it.id }
+        if (allApps.isNotEmpty()) {
+            val before = homeIds.size
+            homeIds.retainAll(byId.keys)
+            if (homeIds.size != before) saveHome()
+        }
+        val pinned = homeIds.mapNotNull { byId[it] }
+        homeAdapter.submit(pinned)
+        homeHint.visibility = if (pinned.isEmpty()) View.VISIBLE else View.GONE
+        homeAppsView.visibility = if (pinned.isEmpty()) View.GONE else View.VISIBLE
+        homeTitle.text = if (pinned.isEmpty()) "Home" else "Home • ${pinned.size} apps"
+        if (pinned.isNotEmpty()) {
+            val rows = ((pinned.size + 3) / 4).coerceAtMost(6)
+            val itemHeightPx = ((iconSizeDp + 44) * resources.displayMetrics.density).toInt()
+            val lp = homeAppsView.layoutParams
+            lp.height = rows * itemHeightPx
+            homeAppsView.layoutParams = lp
+        }
+    }
+
+    private fun addToHome(app: AppEntry) {
+        if (homeIds.contains(app.id)) {
+            Toast.makeText(this, "Already on Home", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (homeIds.size >= 24) {
+            Toast.makeText(this, "Home is full (4×6)", Toast.LENGTH_SHORT).show()
+            return
+        }
+        homeIds.add(app.id)
+        saveHome()
+        refreshHome()
+        Toast.makeText(this, "Added to Home", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeFromHome(app: AppEntry) {
+        homeIds.remove(app.id)
+        saveHome()
+        refreshHome()
+    }
+
 
     private fun saveHidden() {
         prefs.edit().putStringSet("hidden", hidden.toSet()).apply()
@@ -162,8 +327,9 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
-                status.text = ""
+                status.text = "Apps • Swipe right for Home"
                 applyFilter()
+                refreshHome()
                 appsView.scheduleLayoutAnimation()
                 loadIconsAsync()
             }
@@ -190,7 +356,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (changed) {
-                runOnUiThread { applyFilter() }
+                runOnUiThread {
+                    applyFilter()
+                    refreshHome()
+                }
             }
         }.start()
     }
@@ -222,14 +391,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAppMenu(app: AppEntry) {
-        val items = arrayOf("App info", "Hide", "Uninstall")
+        val onHome = homeIds.contains(app.id)
+        val items = if (onHome) {
+            arrayOf("App info", "Remove from Home", "Hide", "Uninstall")
+        } else {
+            arrayOf("App info", "Add to Home", "Hide", "Uninstall")
+        }
         AlertDialog.Builder(this)
             .setTitle(app.name)
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> openAppInfo(app.id)
-                    1 -> hideApp(app)
-                    2 -> uninstallApp(app.id)
+                    1 -> if (onHome) removeFromHome(app) else addToHome(app)
+                    2 -> hideApp(app)
+                    3 -> uninstallApp(app.id)
+                }
+            }
+            .show()
+    }
+
+    private fun showHomeAppMenu(app: AppEntry) {
+        val items = arrayOf("Open", "App info", "Remove from Home", "Uninstall")
+        AlertDialog.Builder(this)
+            .setTitle(app.name)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> launchApp(app)
+                    1 -> openAppInfo(app.id)
+                    2 -> removeFromHome(app)
+                    3 -> uninstallApp(app.id)
                 }
             }
             .show()
@@ -244,6 +434,7 @@ class MainActivity : AppCompatActivity() {
     private fun hideApp(app: AppEntry) {
         hidden.add(app.id)
         saveHidden()
+        removeFromHome(app)
         applyFilter()
     }
 
@@ -283,6 +474,8 @@ class MainActivity : AppCompatActivity() {
                 iconSizeDp = values[which]
                 prefs.edit().putInt("icon_size_dp", iconSizeDp).apply()
                 appAdapter.notifyDataSetChanged()
+                homeAdapter.notifyDataSetChanged()
+                refreshHome()
                 dialog.dismiss()
             }
             .setNegativeButton("Cancel", null)
