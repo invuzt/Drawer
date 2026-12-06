@@ -1,0 +1,74 @@
+name: Rust APK (prototype)
+
+on:
+  push:
+    branches: [rust]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: Build Rust APK (arm64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - name: Get the source
+        uses: actions/checkout@v4
+
+      - name: Get Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Get Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Get Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+          add-to-path: false
+          link-to-sdk: true
+
+      - name: Install cargo-apk2
+        run: cargo install cargo-apk2 --locked
+        working-directory: ${{ github.workspace }}
+
+      - name: Cache the debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      - name: Build APK (arm64, debug-signed)
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          RUST_BACKTRACE: 1
+        run: cargo apk2 build --lib --target aarch64-linux-android
+
+      - name: Find APK
+        id: find
+        run: |
+          set -e
+          APK=$(find target -name '*.apk' | head -n 1)
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          echo "Found: $APK"
+          ls -lh "$APK"
+
+      - name: Keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: drawer-rust-arm64
+          path: rust/${{ steps.find.outputs.apk }}
+          if-no-files-found: error

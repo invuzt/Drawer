@@ -1,0 +1,59 @@
+[package]
+name = "drawer-rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+slint = { version = "1.19", default-features = false, features = ["std", "backend-android-activity-06", "renderer-software", "compat-1-2"] }
+jni = "0.21"
+ndk-context = "0.1"
+log = "0.4"
+android_logger = "0.14"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[package.metadata.android]
+package = "dev.ender.drawer.rust"
+build_targets = ["aarch64-linux-android"]
+apk_name = "drawer-rust"
+# Launcher needs to see installed apps.
+# QUERY_ALL_PACKAGES is the simplest for a personal launcher prototype.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.QUERY_ALL_PACKAGES"
+
+# Also declare launcher intent query for package visibility (Android 11+).
+[[package.metadata.android.queries.intent]]
+actions = ["android.intent.action.MAIN"]
+[[package.metadata.android.queries.intent.data]]
+categories = ["android.intent.category.LAUNCHER"]
+
+[package.metadata.android.application]
+label = "Drawer (Rust)"
+# Use a plain theme; Slint draws its own UI.
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
+
+[[package.metadata.android.application.activity]]
+name = "android.app.NativeActivity"
+exported = true
+launch_mode = "singleTask"
+# Keep state across config changes to avoid Activity recreation.
+config_changes = "orientation|screenSize|screenLayout|keyboardHidden|uiMode|density|smallestScreenSize"
+
+[[package.metadata.android.application.activity.meta_data]]
+name = "android.app.lib_name"
+value = "drawer_rust"
+
+# Home/launcher intent filter so Android can offer this as the Home app.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.HOME", "android.intent.category.DEFAULT"]
+
+# Also show in app drawer for development.
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.MAIN"]
+categories = ["android.intent.category.LAUNCHER"]
