@@ -1,11 +1,15 @@
 package dev.ender.drawer.nativeapp
 
+import android.app.AppOpsManager
 import android.app.role.RoleManager
+import android.app.usage.UsageStatsManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -18,31 +22,33 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
-import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
 
 data class AppEntry(
     val id: String,
     val name: String,
-    val category: String,
     val icon: Drawable,
+    val installTime: Long,
+    val updateTime: Long,
+    var lastUsed: Long = 0L,
 )
+
+enum class SortMode { RECENT, NAME }
 
 class MainActivity : AppCompatActivity() {
     private lateinit var appsView: RecyclerView
-    private lateinit var categoriesView: RecyclerView
     private lateinit var search: EditText
     private lateinit var status: TextView
+    private lateinit var count: TextView
     private lateinit var homeBtn: TextView
+    private lateinit var sortBtn: TextView
 
     private val allApps = mutableListOf<AppEntry>()
-    private var selectedCategory: String = ""
     private var query: String = ""
+    private var sortMode: SortMode = SortMode.RECENT
 
     private val appAdapter = AppsAdapter { launchApp(it) }
-    private val categoryAdapter = CategoryAdapter { selectCategory(it) }
-
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         refreshHomeButton()
     }
@@ -52,16 +58,15 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         appsView = findViewById(R.id.apps)
-        categoriesView = findViewById(R.id.categories)
         search = findViewById(R.id.search)
         status = findViewById(R.id.status)
+        count = findViewById(R.id.count)
         homeBtn = findViewById(R.id.homeBtn)
+        sortBtn = findViewById(R.id.sortBtn)
 
         appsView.layoutManager = GridLayoutManager(this, 4)
         appsView.adapter = appAdapter
-
-        categoriesView.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
-        categoriesView.adapter = categoryAdapter
+        appsView.itemAnimator = null
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -73,13 +78,30 @@ class MainActivity : AppCompatActivity() {
         })
 
         homeBtn.setOnClickListener { requestDefaultHome() }
+        sortBtn.setOnClickListener {
+            sortMode = if (sortMode == SortMode.RECENT) SortMode.NAME else SortMode.RECENT
+            updateSortLabel()
+            applyFilter()
+        }
 
+        updateSortLabel()
         loadApps()
     }
 
     override fun onResume() {
         super.onResume()
         refreshHomeButton()
+        // Refresh usage-based order when returning (no-op if permission not granted).
+        if (sortMode == SortMode.RECENT && allApps.isNotEmpty()) {
+            Thread {
+                applyUsageStats(allApps)
+                runOnUiThread { applyFilter() }
+            }.start()
+        }
+    }
+
+    private fun updateSortLabel() {
+        sortBtn.text = if (sortMode == SortMode.RECENT) "Sort: Recent" else "Sort: A-Z"
     }
 
     private fun loadApps() {
@@ -97,56 +119,65 @@ class MainActivity : AppCompatActivity() {
                 if (pkg == packageName) continue
                 val label = ai.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
                 val icon = ai.loadIcon(pm) ?: pm.defaultActivityIcon
-                val cat = categoryFor(ai.applicationInfo)
-                list.add(AppEntry(pkg, label, cat, icon))
+                val pi = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
+                val installTime = pi?.firstInstallTime ?: 0L
+                val updateTime = pi?.lastUpdateTime ?: 0L
+                list.add(AppEntry(pkg, label, icon, installTime, updateTime))
             }
-            list.sortBy { it.name.lowercase(Locale.getDefault()) }
+            applyUsageStats(list)
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
-                rebuildCategories()
+                status.text = ""
                 applyFilter()
             }
         }.start()
     }
 
-    private fun categoryFor(info: ApplicationInfo?): String {
-        val cat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) info?.category ?: -1 else -1
-        return when (cat) {
-            ApplicationInfo.CATEGORY_GAME -> "Games"
-            ApplicationInfo.CATEGORY_AUDIO, ApplicationInfo.CATEGORY_VIDEO, ApplicationInfo.CATEGORY_IMAGE -> "Media"
-            ApplicationInfo.CATEGORY_SOCIAL -> "Communication"
-            ApplicationInfo.CATEGORY_NEWS, ApplicationInfo.CATEGORY_MAPS -> "Internet"
-            ApplicationInfo.CATEGORY_PRODUCTIVITY -> "Utilities"
-            else -> "Other"
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
         }
+        return mode == AppOpsManager.MODE_ALLOWED
     }
 
-    private fun rebuildCategories() {
-        val cats = linkedSetOf<String>()
-        for (app in allApps) cats.add(app.category)
-        val order = listOf("Communication", "Internet", "Games", "Media", "Utilities", "Other")
-        val sorted = cats.sortedBy { order.indexOf(it).let { i -> if (i == -1) 99 else i } }
-        val items = mutableListOf(CategoryItem("", "All", selectedCategory.isEmpty()))
-        for (c in sorted) items.add(CategoryItem(c, c, c == selectedCategory))
-        categoryAdapter.submit(items)
+    private fun applyUsageStats(list: MutableList<AppEntry>) {
+        if (!hasUsageAccess()) return
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val end = System.currentTimeMillis()
+        val begin = end - 1000L * 60L * 60L * 24L * 30L // 30 days
+        val stats = runCatching { usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end) }.getOrNull() ?: return
+        val byPkg = HashMap<String, Long>()
+        for (s in stats) {
+            val p = s.packageName ?: continue
+            val t = s.lastTimeUsed
+            val prev = byPkg[p] ?: 0L
+            if (t > prev) byPkg[p] = t
+        }
+        for (app in list) {
+            app.lastUsed = byPkg[app.id] ?: 0L
+        }
     }
 
     private fun applyFilter() {
         val q = query.trim().lowercase(Locale.getDefault())
         val filtered = allApps.filter { app ->
-            val catOk = selectedCategory.isEmpty() || app.category == selectedCategory
-            val qOk = q.isEmpty() || app.name.lowercase(Locale.getDefault()).contains(q) || app.id.lowercase(Locale.getDefault()).contains(q)
-            catOk && qOk
-        }
+            q.isEmpty() || app.name.lowercase(Locale.getDefault()).contains(q) || app.id.lowercase(Locale.getDefault()).contains(q)
+        }.sortedWith(
+            when (sortMode) {
+                SortMode.RECENT -> compareByDescending<AppEntry> { it.lastUsed }
+                    .thenByDescending { it.updateTime }
+                    .thenByDescending { it.installTime }
+                    .thenBy { it.name.lowercase(Locale.getDefault()) }
+                SortMode.NAME -> compareBy { it.name.lowercase(Locale.getDefault()) }
+            }
+        )
         appAdapter.submit(filtered)
-        status.text = "${filtered.size} apps"
-    }
-
-    private fun selectCategory(id: String) {
-        selectedCategory = id
-        rebuildCategories()
-        applyFilter()
+        count.text = "${filtered.size} apps"
     }
 
     private fun launchApp(app: AppEntry) {
@@ -186,34 +217,6 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-    }
-}
-
-data class CategoryItem(val id: String, val name: String, val selected: Boolean)
-
-class CategoryAdapter(private val onClick: (String) -> Unit) : RecyclerView.Adapter<CategoryVH>() {
-    private val items = mutableListOf<CategoryItem>()
-    fun submit(list: List<CategoryItem>) {
-        items.clear()
-        items.addAll(list)
-        notifyDataSetChanged()
-    }
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): CategoryVH {
-        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_category, parent, false)
-        return CategoryVH(v, onClick)
-    }
-    override fun getItemCount() = items.size
-    override fun onBindViewHolder(holder: CategoryVH, position: Int) = holder.bind(items[position])
-}
-
-class CategoryVH(v: View, private val onClick: (String) -> Unit) : RecyclerView.ViewHolder(v) {
-    private val name: TextView = v.findViewById(R.id.name)
-    private var id: String = ""
-    init { v.setOnClickListener { onClick(id) } }
-    fun bind(item: CategoryItem) {
-        id = item.id
-        name.text = item.name
-        name.setBackgroundResource(if (item.selected) R.drawable.chip_bg_selected else R.drawable.chip_bg)
     }
 }
 
