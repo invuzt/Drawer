@@ -75,6 +75,8 @@ class MainActivity : AppCompatActivity() {
         appsView.layoutManager = GridLayoutManager(this, 4)
         appsView.adapter = appAdapter
         appsView.itemAnimator = null
+        appsView.setHasFixedSize(true)
+        appsView.setItemViewCacheSize(20)
 
         loadPrefs()
 
@@ -103,8 +105,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshHomeButton()
-        // Refresh in case apps were uninstalled/installed or hidden changed.
-        if (allApps.isNotEmpty()) loadApps()
+        // Keep UI responsive; don't reload all icons on every resume.
+        if (allApps.isNotEmpty()) applyFilter()
     }
 
     private fun loadPrefs() {
@@ -121,6 +123,8 @@ class MainActivity : AppCompatActivity() {
         sortBtn.text = if (sortMode == SortMode.RECENT) "Sort: Recent" else "Sort: A-Z"
     }
 
+    private val iconCache = HashMap<String, Drawable>()
+
     private fun loadApps() {
         if (allApps.isEmpty()) status.text = "Loading apps…"
         Thread {
@@ -129,13 +133,14 @@ class MainActivity : AppCompatActivity() {
             val resolved = pm.queryIntentActivities(intent, 0)
             val seen = HashSet<String>()
             val list = mutableListOf<AppEntry>()
+            val defaultIcon = pm.defaultActivityIcon
             for (ri in resolved) {
                 val ai = ri.activityInfo ?: continue
                 val pkg = ai.packageName ?: continue
                 if (!seen.add(pkg)) continue
                 if (pkg == packageName) continue
                 val label = ai.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
-                val icon = ai.loadIcon(pm) ?: pm.defaultActivityIcon
+                val icon = iconCache[pkg] ?: defaultIcon
                 val pi = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
                 val installTime = pi?.firstInstallTime ?: 0L
                 val updateTime = pi?.lastUpdateTime ?: 0L
@@ -147,6 +152,32 @@ class MainActivity : AppCompatActivity() {
                 allApps.addAll(list)
                 status.text = ""
                 applyFilter()
+                loadIconsAsync()
+            }
+        }.start()
+    }
+
+    private fun loadIconsAsync() {
+        val pm = packageManager
+        val missing = allApps.filter { iconCache[it.id] == null }.map { it.id }
+        if (missing.isEmpty()) return
+        Thread {
+            var changed = false
+            for (pkg in missing) {
+                val icon = runCatching {
+                    val i = pm.getLaunchIntentForPackage(pkg)
+                    if (i != null) pm.getActivityIcon(i) else pm.getApplicationIcon(pkg)
+                }.getOrNull() ?: continue
+                iconCache[pkg] = icon
+                val idx = allApps.indexOfFirst { it.id == pkg }
+                if (idx >= 0) {
+                    val old = allApps[idx]
+                    allApps[idx] = old.copy(icon = icon)
+                    changed = true
+                }
+            }
+            if (changed) {
+                runOnUiThread { applyFilter() }
             }
         }.start()
     }
@@ -309,11 +340,13 @@ class AppsAdapter(
     private val onLongClick: (AppEntry) -> Unit,
 ) : RecyclerView.Adapter<AppVH>() {
     private val items = mutableListOf<AppEntry>()
+    init { setHasStableIds(true) }
     fun submit(list: List<AppEntry>) {
         items.clear()
         items.addAll(list)
         notifyDataSetChanged()
     }
+    override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppVH {
         val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false)
         return AppVH(v, onClick, onLongClick)
