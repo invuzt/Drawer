@@ -49,10 +49,12 @@ class MainActivity : AppCompatActivity() {
     private var query: String = ""
     private var sortMode: SortMode = SortMode.RECENT
     private var hidden: MutableSet<String> = linkedSetOf()
+    private var iconSizeDp: Int = 54
 
     private val appAdapter = AppsAdapter(
         onClick = { launchApp(it) },
-        onLongClick = { showAppMenu(it) }
+        onLongClick = { showAppMenu(it) },
+        iconSizeDp = { iconSizeDp }
     )
 
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
@@ -64,6 +66,13 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.expressive_enter, R.anim.expressive_exit)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.expressive_enter, R.anim.expressive_exit)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.expressive_enter, R.anim.expressive_exit)
+        }
         setContentView(R.layout.activity_main)
 
         appsView = findViewById(R.id.apps)
@@ -115,6 +124,7 @@ class MainActivity : AppCompatActivity() {
         sortMode = runCatching { SortMode.valueOf(prefs.getString("sort_mode", SortMode.RECENT.name)!!) }
             .getOrDefault(SortMode.RECENT)
         hidden = (prefs.getStringSet("hidden", emptySet()) ?: emptySet()).toMutableSet()
+        iconSizeDp = prefs.getInt("icon_size_dp", 54).coerceIn(40, 72)
     }
 
     private fun saveHidden() {
@@ -154,6 +164,7 @@ class MainActivity : AppCompatActivity() {
                 allApps.addAll(list)
                 status.text = ""
                 applyFilter()
+                appsView.scheduleLayoutAnimation()
                 loadIconsAsync()
             }
         }.start()
@@ -245,6 +256,7 @@ class MainActivity : AppCompatActivity() {
         val hiddenCount = hidden.size
         val items = arrayOf(
             if (hiddenCount > 0) "Hidden apps ($hiddenCount)" else "Hidden apps",
+            "Icon size",
             "Refresh apps",
             "Settings"
         )
@@ -253,10 +265,27 @@ class MainActivity : AppCompatActivity() {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> showHiddenApps()
-                    1 -> loadApps()
-                    2 -> showSettings()
+                    1 -> showIconSizeDialog()
+                    2 -> loadApps()
+                    3 -> showSettings()
                 }
             }
+            .show()
+    }
+
+    private fun showIconSizeDialog() {
+        val sizes = arrayOf("Small (44dp)", "Medium (54dp)", "Large (64dp)", "XL (72dp)")
+        val values = arrayOf(44, 54, 64, 72)
+        val checked = values.indexOf(iconSizeDp).let { if (it == -1) 1 else it }
+        AlertDialog.Builder(this)
+            .setTitle("Icon size")
+            .setSingleChoiceItems(sizes, checked) { dialog, which ->
+                iconSizeDp = values[which]
+                prefs.edit().putInt("icon_size_dp", iconSizeDp).apply()
+                appAdapter.notifyDataSetChanged()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -292,6 +321,10 @@ class MainActivity : AppCompatActivity() {
             append("\n\n")
             append("Sort: ")
             append(if (sortMode == SortMode.RECENT) "Recent (local open order, then install/update time)" else "A-Z")
+            append("\n\n")
+            append("Icon size: ")
+            append(iconSizeDp)
+            append("dp")
             append("\n\n")
             append("Usage access: not used. Order is stored locally on this device.")
         }
@@ -344,6 +377,7 @@ class MainActivity : AppCompatActivity() {
 class AppsAdapter(
     private val onClick: (AppEntry) -> Unit,
     private val onLongClick: (AppEntry) -> Unit,
+    private val iconSizeDp: () -> Int,
 ) : RecyclerView.Adapter<AppVH>() {
     private val items = mutableListOf<AppEntry>()
     init { setHasStableIds(true) }
@@ -355,7 +389,7 @@ class AppsAdapter(
     override fun getItemId(position: Int): Long = items[position].id.hashCode().toLong()
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppVH {
         val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false)
-        return AppVH(v, onClick, onLongClick)
+        return AppVH(v, onClick, onLongClick, iconSizeDp)
     }
     override fun getItemCount() = items.size
     override fun onBindViewHolder(holder: AppVH, position: Int) = holder.bind(items[position])
@@ -365,6 +399,7 @@ class AppVH(
     v: View,
     private val onClick: (AppEntry) -> Unit,
     private val onLongClick: (AppEntry) -> Unit,
+    private val iconSizeDp: () -> Int,
 ) : RecyclerView.ViewHolder(v) {
     private val icon: ImageView = v.findViewById(R.id.icon)
     private val name: TextView = v.findViewById(R.id.name)
@@ -377,5 +412,12 @@ class AppVH(
         item = app
         name.text = app.name
         icon.setImageDrawable(app.icon)
+        val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
+        val lp = icon.layoutParams
+        if (lp.width != size || lp.height != size) {
+            lp.width = size
+            lp.height = size
+            icon.layoutParams = lp
+        }
     }
 }
