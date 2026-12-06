@@ -1,15 +1,13 @@
 package dev.ender.drawer.nativeapp
 
-import android.app.AppOpsManager
 import android.app.role.RoleManager
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Process
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -20,6 +18,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -31,7 +30,7 @@ data class AppEntry(
     val icon: Drawable,
     val installTime: Long,
     val updateTime: Long,
-    var lastUsed: Long = 0L,
+    var lastOpened: Long = 0L,
 )
 
 enum class SortMode { RECENT, NAME }
@@ -43,15 +42,23 @@ class MainActivity : AppCompatActivity() {
     private lateinit var count: TextView
     private lateinit var homeBtn: TextView
     private lateinit var sortBtn: TextView
+    private lateinit var menuBtn: TextView
 
     private val allApps = mutableListOf<AppEntry>()
     private var query: String = ""
     private var sortMode: SortMode = SortMode.RECENT
+    private var hidden: MutableSet<String> = linkedSetOf()
 
-    private val appAdapter = AppsAdapter { launchApp(it) }
+    private val appAdapter = AppsAdapter(
+        onClick = { launchApp(it) },
+        onLongClick = { showAppMenu(it) }
+    )
+
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         refreshHomeButton()
     }
+
+    private val prefs by lazy { getSharedPreferences("drawer_native", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,10 +70,13 @@ class MainActivity : AppCompatActivity() {
         count = findViewById(R.id.count)
         homeBtn = findViewById(R.id.homeBtn)
         sortBtn = findViewById(R.id.sortBtn)
+        menuBtn = findViewById(R.id.menuBtn)
 
         appsView.layoutManager = GridLayoutManager(this, 4)
         appsView.adapter = appAdapter
         appsView.itemAnimator = null
+
+        loadPrefs()
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -80,9 +90,11 @@ class MainActivity : AppCompatActivity() {
         homeBtn.setOnClickListener { requestDefaultHome() }
         sortBtn.setOnClickListener {
             sortMode = if (sortMode == SortMode.RECENT) SortMode.NAME else SortMode.RECENT
+            prefs.edit().putString("sort_mode", sortMode.name).apply()
             updateSortLabel()
             applyFilter()
         }
+        menuBtn.setOnClickListener { showMainMenu() }
 
         updateSortLabel()
         loadApps()
@@ -91,13 +103,18 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshHomeButton()
-        // Refresh usage-based order when returning (no-op if permission not granted).
-        if (sortMode == SortMode.RECENT && allApps.isNotEmpty()) {
-            Thread {
-                applyUsageStats(allApps)
-                runOnUiThread { applyFilter() }
-            }.start()
-        }
+        // Refresh in case apps were uninstalled/installed or hidden changed.
+        if (allApps.isNotEmpty()) loadApps()
+    }
+
+    private fun loadPrefs() {
+        sortMode = runCatching { SortMode.valueOf(prefs.getString("sort_mode", SortMode.RECENT.name)!!) }
+            .getOrDefault(SortMode.RECENT)
+        hidden = (prefs.getStringSet("hidden", emptySet()) ?: emptySet()).toMutableSet()
+    }
+
+    private fun saveHidden() {
+        prefs.edit().putStringSet("hidden", hidden.toSet()).apply()
     }
 
     private fun updateSortLabel() {
@@ -105,7 +122,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadApps() {
-        status.text = "Loading apps…"
+        if (allApps.isEmpty()) status.text = "Loading apps…"
         Thread {
             val pm = packageManager
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -122,9 +139,9 @@ class MainActivity : AppCompatActivity() {
                 val pi = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
                 val installTime = pi?.firstInstallTime ?: 0L
                 val updateTime = pi?.lastUpdateTime ?: 0L
-                list.add(AppEntry(pkg, label, icon, installTime, updateTime))
+                val lastOpened = prefs.getLong("last_opened_$pkg", 0L)
+                list.add(AppEntry(pkg, label, icon, installTime, updateTime, lastOpened))
             }
-            applyUsageStats(list)
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
@@ -134,42 +151,13 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
-    private fun hasUsageAccess(): Boolean {
-        val appOps = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-        } else {
-            @Suppress("DEPRECATION")
-            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-        }
-        return mode == AppOpsManager.MODE_ALLOWED
-    }
-
-    private fun applyUsageStats(list: MutableList<AppEntry>) {
-        if (!hasUsageAccess()) return
-        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val end = System.currentTimeMillis()
-        val begin = end - 1000L * 60L * 60L * 24L * 30L // 30 days
-        val stats = runCatching { usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, end) }.getOrNull() ?: return
-        val byPkg = HashMap<String, Long>()
-        for (s in stats) {
-            val p = s.packageName ?: continue
-            val t = s.lastTimeUsed
-            val prev = byPkg[p] ?: 0L
-            if (t > prev) byPkg[p] = t
-        }
-        for (app in list) {
-            app.lastUsed = byPkg[app.id] ?: 0L
-        }
-    }
-
     private fun applyFilter() {
         val q = query.trim().lowercase(Locale.getDefault())
         val filtered = allApps.filter { app ->
-            q.isEmpty() || app.name.lowercase(Locale.getDefault()).contains(q) || app.id.lowercase(Locale.getDefault()).contains(q)
+            !hidden.contains(app.id) && (q.isEmpty() || app.name.lowercase(Locale.getDefault()).contains(q) || app.id.lowercase(Locale.getDefault()).contains(q))
         }.sortedWith(
             when (sortMode) {
-                SortMode.RECENT -> compareByDescending<AppEntry> { it.lastUsed }
+                SortMode.RECENT -> compareByDescending<AppEntry> { it.lastOpened }
                     .thenByDescending { it.updateTime }
                     .thenByDescending { it.installTime }
                     .thenBy { it.name.lowercase(Locale.getDefault()) }
@@ -183,12 +171,108 @@ class MainActivity : AppCompatActivity() {
     private fun launchApp(app: AppEntry) {
         val intent = packageManager.getLaunchIntentForPackage(app.id) ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val now = System.currentTimeMillis()
+        app.lastOpened = now
+        prefs.edit().putLong("last_opened_${app.id}", now).apply()
         startActivity(intent)
+    }
+
+    private fun showAppMenu(app: AppEntry) {
+        val items = arrayOf("App info", "Hide", "Uninstall")
+        AlertDialog.Builder(this)
+            .setTitle(app.name)
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> openAppInfo(app.id)
+                    1 -> hideApp(app)
+                    2 -> uninstallApp(app.id)
+                }
+            }
+            .show()
+    }
+
+    private fun openAppInfo(pkg: String) {
+        val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(i)
+    }
+
+    private fun hideApp(app: AppEntry) {
+        hidden.add(app.id)
+        saveHidden()
+        applyFilter()
+    }
+
+    private fun uninstallApp(pkg: String) {
+        val i = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+        startActivity(i)
+    }
+
+    private fun showMainMenu() {
+        val hiddenCount = hidden.size
+        val items = arrayOf(
+            if (hiddenCount > 0) "Hidden apps ($hiddenCount)" else "Hidden apps",
+            "Refresh apps",
+            "Settings"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Drawer")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showHiddenApps()
+                    1 -> loadApps()
+                    2 -> showSettings()
+                }
+            }
+            .show()
+    }
+
+    private fun showHiddenApps() {
+        val hiddenApps = allApps.filter { hidden.contains(it.id) }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        if (hiddenApps.isEmpty()) {
+            AlertDialog.Builder(this).setMessage("No hidden apps.").setPositiveButton("OK", null).show()
+            return
+        }
+        val names = hiddenApps.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Hidden apps")
+            .setItems(names) { _, which ->
+                val app = hiddenApps[which]
+                AlertDialog.Builder(this)
+                    .setTitle(app.name)
+                    .setItems(arrayOf("Unhide", "App info")) { _, w ->
+                        when (w) {
+                            0 -> { hidden.remove(app.id); saveHidden(); applyFilter() }
+                            1 -> openAppInfo(app.id)
+                        }
+                    }
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showSettings() {
+        val msg = buildString {
+            append("Home: ")
+            append(if (isDefaultHome()) "Drawer Native is the default Home app" else "Not the default Home app")
+            append("\n\n")
+            append("Sort: ")
+            append(if (sortMode == SortMode.RECENT) "Recent (local open order, then install/update time)" else "A-Z")
+            append("\n\n")
+            append("Usage access: not used. Order is stored locally on this device.")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setMessage(msg)
+            .setPositiveButton("Set as Home") { _, _ -> requestDefaultHome() }
+            .setNeutralButton("Close", null)
+            .show()
     }
 
     private fun isDefaultHome(): Boolean {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-        val resolved = packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        val resolved = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
         return resolved?.activityInfo?.packageName == packageName
     }
 
@@ -220,7 +304,10 @@ class MainActivity : AppCompatActivity() {
     }
 }
 
-class AppsAdapter(private val onClick: (AppEntry) -> Unit) : RecyclerView.Adapter<AppVH>() {
+class AppsAdapter(
+    private val onClick: (AppEntry) -> Unit,
+    private val onLongClick: (AppEntry) -> Unit,
+) : RecyclerView.Adapter<AppVH>() {
     private val items = mutableListOf<AppEntry>()
     fun submit(list: List<AppEntry>) {
         items.clear()
@@ -229,17 +316,24 @@ class AppsAdapter(private val onClick: (AppEntry) -> Unit) : RecyclerView.Adapte
     }
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): AppVH {
         val v = LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false)
-        return AppVH(v, onClick)
+        return AppVH(v, onClick, onLongClick)
     }
     override fun getItemCount() = items.size
     override fun onBindViewHolder(holder: AppVH, position: Int) = holder.bind(items[position])
 }
 
-class AppVH(v: View, private val onClick: (AppEntry) -> Unit) : RecyclerView.ViewHolder(v) {
+class AppVH(
+    v: View,
+    private val onClick: (AppEntry) -> Unit,
+    private val onLongClick: (AppEntry) -> Unit,
+) : RecyclerView.ViewHolder(v) {
     private val icon: ImageView = v.findViewById(R.id.icon)
     private val name: TextView = v.findViewById(R.id.name)
     private var item: AppEntry? = null
-    init { v.setOnClickListener { item?.let(onClick) } }
+    init {
+        v.setOnClickListener { item?.let(onClick) }
+        v.setOnLongClickListener { item?.let(onLongClick); true }
+    }
     fun bind(app: AppEntry) {
         item = app
         name.text = app.name
