@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg"
+    android:background="?attr/colorSurface"
     android:orientation="vertical">
 
     <TextView
@@ -10,11 +11,12 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingLeft="16dp"
-        android:paddingTop="14dp"
+        android:paddingTop="18dp"
         android:paddingRight="16dp"
-        android:paddingBottom="6dp"
-        android:textColor="@color/text_dim"
-        android:textSize="12sp" />
+        android:paddingBottom="4dp"
+        android:text="Apps"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        android:textSize="13sp" />
 
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/apps"
@@ -23,33 +25,37 @@
         android:layout_weight="1"
         android:clipToPadding="false"
         android:overScrollMode="never"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp"
+        android:paddingLeft="10dp"
+        android:paddingTop="4dp"
+        android:paddingRight="10dp"
         android:paddingBottom="8dp" />
 
     <LinearLayout
+        android:id="@+id/bottomPanel"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#1B2028"
+        android:background="@drawable/bottom_panel_bg"
         android:orientation="vertical"
-        android:paddingLeft="12dp"
-        android:paddingTop="10dp"
-        android:paddingRight="12dp"
-        android:paddingBottom="14dp">
+        android:paddingLeft="14dp"
+        android:paddingTop="12dp"
+        android:paddingRight="14dp"
+        android:paddingBottom="18dp">
 
         <EditText
             android:id="@+id/search"
             android:layout_width="match_parent"
-            android:layout_height="46dp"
+            android:layout_height="48dp"
             android:background="@drawable/search_bg"
+            android:drawablePadding="8dp"
             android:hint="Search apps"
             android:imeOptions="actionSearch"
             android:inputType="text"
-            android:paddingLeft="14dp"
-            android:paddingRight="14dp"
+            android:paddingLeft="16dp"
+            android:paddingRight="16dp"
             android:singleLine="true"
-            android:textColor="@color/text"
-            android:textColorHint="@color/text_dim" />
+            android:textColor="?attr/colorOnSurface"
+            android:textColorHint="?attr/colorOnSurfaceVariant"
+            android:textSize="15sp" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -61,38 +67,38 @@
             <TextView
                 android:id="@+id/homeBtn"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="38dp"
                 android:background="@drawable/chip_bg"
                 android:gravity="center"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp"
                 android:text="Set as Home"
-                android:textColor="@color/text"
-                android:textSize="12sp" />
+                android:textColor="?attr/colorOnSecondaryContainer"
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/sortBtn"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="38dp"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/chip_bg"
                 android:gravity="center"
-                android:paddingLeft="14dp"
-                android:paddingRight="14dp"
+                android:paddingLeft="16dp"
+                android:paddingRight="16dp"
                 android:text="Sort: Recent"
-                android:textColor="@color/text"
-                android:textSize="12sp" />
+                android:textColor="?attr/colorOnSecondaryContainer"
+                android:textSize="13sp" />
 
             <TextView
                 android:id="@+id/menuBtn"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
                 android:layout_marginStart="8dp"
                 android:background="@drawable/chip_bg"
                 android:gravity="center"
                 android:text="⋯"
-                android:textColor="@color/text"
-                android:textSize="16sp" />
+                android:textColor="?attr/colorOnSecondaryContainer"
+                android:textSize="18sp" />
 
             <TextView
                 android:id="@+id/count"
@@ -100,7 +106,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:gravity="end"
-                android:textColor="@color/text_dim"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="12sp" />
         </LinearLayout>
     </LinearLayout>

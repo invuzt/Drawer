@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.color.DynamicColors
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import java.util.Locale
@@ -61,6 +62,7 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("drawer_native", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
@@ -311,6 +313,10 @@ class MainActivity : AppCompatActivity() {
         val home = isDefaultHome()
         homeBtn.text = if (home) "Home app ✓" else "Set as Home"
         homeBtn.setBackgroundResource(if (home) R.drawable.chip_bg_selected else R.drawable.chip_bg)
+        val attr = if (home) com.google.android.material.R.attr.colorOnPrimaryContainer else com.google.android.material.R.attr.colorOnSecondaryContainer
+        val tv = android.util.TypedValue()
+        theme.resolveAttribute(attr, tv, true)
+        homeBtn.setTextColor(tv.data)
     }
 
     private fun requestDefaultHome() {
