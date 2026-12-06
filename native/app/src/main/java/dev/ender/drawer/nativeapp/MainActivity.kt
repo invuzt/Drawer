@@ -231,7 +231,7 @@ class MainActivity : AppCompatActivity() {
         clockText.text = DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(now)
         dateText.text = DateFormat.getDateInstance(DateFormat.FULL, Locale.getDefault()).format(now)
         val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val info = runCatching { am.nextAlarmClockInfo }.getOrNull()
+        val info = runCatching { am.getNextAlarmClock() }.getOrNull()
         alarmText.text = if (info == null) {
             "No alarm"
         } else {
