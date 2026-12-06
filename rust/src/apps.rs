@@ -131,12 +131,13 @@ fn drawable_to_image(env: &mut JNIEnv<'_>, drawable: &JObject<'_>) -> Option<Ima
     let count = (size * size) as i32;
     let pixels = env.new_int_array(count).ok()?;
     // bitmap.getPixels(pixels, 0, size, 0, 0, size, size)
+    let pixels_jobj = unsafe { JObject::from_raw(pixels.as_raw() as _) };
     let _ = env.call_method(
         &bitmap,
         "getPixels",
         "([IIIIIII)V",
         &[
-            JValue::Object(&pixels.into()),
+            JValue::Object(&pixels_jobj),
             JValue::Int(0),
             JValue::Int(size),
             JValue::Int(0),
@@ -145,6 +146,7 @@ fn drawable_to_image(env: &mut JNIEnv<'_>, drawable: &JObject<'_>) -> Option<Ima
             JValue::Int(size),
         ],
     );
+    std::mem::forget(pixels_jobj);
 
     let mut buf = vec![0i32; count as usize];
     env.get_int_array_region(&pixels, 0, &mut buf).ok()?;
@@ -396,13 +398,14 @@ pub fn request_default_home() -> Result<(), String> {
             .map_err(|e| format!("{e}"))?;
 
         if !role_mgr.is_null() {
-            let role_home = env.new_string("android.app.role.HOME").map_err(|e| format!("{e}"))?;
+            let role_home_str = env.new_string("android.app.role.HOME").map_err(|e| format!("{e}"))?;
+            let role_home: JObject = role_home_str.into();
             let available = env
-                .call_method(&role_mgr, "isRoleAvailable", "(Ljava/lang/String;)Z", &[JValue::Object((&role_home).into())])
+                .call_method(&role_mgr, "isRoleAvailable", "(Ljava/lang/String;)Z", &[JValue::Object(&role_home)])
                 .and_then(|v| v.z())
                 .unwrap_or(false);
             let held = env
-                .call_method(&role_mgr, "isRoleHeld", "(Ljava/lang/String;)Z", &[JValue::Object((&role_home).into())])
+                .call_method(&role_mgr, "isRoleHeld", "(Ljava/lang/String;)Z", &[JValue::Object(&role_home)])
                 .and_then(|v| v.z())
                 .unwrap_or(false);
             if available && !held {
@@ -411,7 +414,7 @@ pub fn request_default_home() -> Result<(), String> {
                         &role_mgr,
                         "createRequestRoleIntent",
                         "(Ljava/lang/String;)Landroid/content/Intent;",
-                        &[JValue::Object((&role_home).into())],
+                        &[JValue::Object(&role_home)],
                     )
                     .map_err(|e| format!("createRequestRoleIntent: {e}"))?
                     .l()
