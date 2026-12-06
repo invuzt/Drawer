@@ -14,6 +14,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -62,16 +63,20 @@ class MainActivity : AppCompatActivity() {
     private var iconSizeDp: Int = 54
     private val homeIds = mutableListOf<String>()
 
-    // Horizontal two-page pager: offset 0 = Drawer, pageWidth = Home (to the left).
-    private var pageWidthPx: Int = 0
+    // Vertical pager: drawer translationY 0 = Drawer open, pageHeight = Home visible.
+    private var pageHeightPx: Int = 0
     private var pageOffsetPx: Float = 0f
-    private var isHomePage: Boolean = false
+    private var isHomePage: Boolean = true
     private var pageAnimator: ValueAnimator? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var startOffsetPx: Float = 0f
     private var draggingPage: Boolean = false
+    private var draggingDownForNotifications: Boolean = false
+    private var childCancelled: Boolean = false
+    private var canCloseDrawer: Boolean = false
     private var touchSlopPx: Int = 0
+    private var velocityTracker: VelocityTracker? = null
 
     private val appAdapter = AppsAdapter(
         onClick = { launchApp(it) },
@@ -120,14 +125,15 @@ class MainActivity : AppCompatActivity() {
         homeAppsView.adapter = homeAdapter
         homeAppsView.itemAnimator = null
 
-        pageWidthPx = resources.displayMetrics.widthPixels
+        pageHeightPx = resources.displayMetrics.heightPixels
+        pageOffsetPx = pageHeightPx.toFloat()
         touchSlopPx = android.view.ViewConfiguration.get(this).scaledTouchSlop
         applyPageOffset()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isHomePage) {
-                    snapToPage(false)
+                if (!isHomePage) {
+                    snapDrawerOpen(false)
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -188,15 +194,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyPageOffset() {
-        if (pageWidthPx <= 0) return
-        drawerPageView.translationX = pageOffsetPx
-        homePageView.translationX = pageOffsetPx - pageWidthPx.toFloat()
+        if (pageHeightPx <= 0) return
+        drawerPageView.translationY = pageOffsetPx
+        homePageView.translationY = 0f
     }
 
-    private fun snapToPage(home: Boolean) {
+    private fun snapDrawerOpen(open: Boolean) {
         pageAnimator?.cancel()
-        val target = if (home) pageWidthPx.toFloat() else 0f
-        isHomePage = home
+        val target = if (open) 0f else pageHeightPx.toFloat()
+        isHomePage = !open
         val from = pageOffsetPx
         if (from == target) {
             applyPageOffset()
@@ -217,35 +223,87 @@ class MainActivity : AppCompatActivity() {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 pageAnimator?.cancel()
+                velocityTracker?.recycle()
+                velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                 downX = ev.x
                 downY = ev.y
                 startOffsetPx = pageOffsetPx
                 draggingPage = false
+                draggingDownForNotifications = false
+                childCancelled = false
+                canCloseDrawer = startOffsetPx < pageHeightPx * 0.5f && !appsView.canScrollVertically(-1)
             }
             MotionEvent.ACTION_MOVE -> {
+                velocityTracker?.addMovement(ev)
                 val dx = ev.x - downX
                 val dy = ev.y - downY
-                if (!draggingPage && abs(dx) > touchSlopPx && abs(dx) > abs(dy) * 1.4f) {
-                    draggingPage = true
-                    val cancel = MotionEvent.obtain(ev.downTime, ev.eventTime, MotionEvent.ACTION_CANCEL, ev.x, ev.y, ev.metaState)
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
+                if (!draggingPage && !draggingDownForNotifications &&
+                    abs(dy) > touchSlopPx && abs(dy) > abs(dx) * 1.4f
+                ) {
+                    if (startOffsetPx > pageHeightPx * 0.5f) {
+                        // On Home: up opens Drawer, down is for notifications.
+                        if (dy < 0) draggingPage = true else draggingDownForNotifications = true
+                    } else if (dy > 0 && canCloseDrawer) {
+                        draggingPage = true
+                    }
+                    if ((draggingPage || draggingDownForNotifications) && !childCancelled) {
+                        childCancelled = true
+                        val cancel = MotionEvent.obtain(ev.downTime, ev.eventTime, MotionEvent.ACTION_CANCEL, ev.x, ev.y, ev.metaState)
+                        super.dispatchTouchEvent(cancel)
+                        cancel.recycle()
+                    }
                 }
                 if (draggingPage) {
-                    pageOffsetPx = (startOffsetPx + dx).coerceIn(0f, pageWidthPx.toFloat())
+                    pageOffsetPx = (startOffsetPx + dy).coerceIn(0f, pageHeightPx.toFloat())
                     applyPageOffset()
+                    return true
+                }
+                if (draggingDownForNotifications) {
                     return true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocityTracker?.computeCurrentVelocity(1000)
+                val vy = velocityTracker?.yVelocity ?: 0f
                 if (draggingPage) {
                     draggingPage = false
-                    snapToPage(pageOffsetPx > pageWidthPx * 0.35f)
+                    val open = when {
+                        vy < -700f -> true
+                        vy > 700f -> false
+                        else -> pageOffsetPx < pageHeightPx * 0.5f
+                    }
+                    snapDrawerOpen(open)
+                    velocityTracker?.recycle()
+                    velocityTracker = null
                     return true
                 }
+                if (draggingDownForNotifications) {
+                    draggingDownForNotifications = false
+                    if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                        val minDownPx = 48 * resources.displayMetrics.density
+                        if (ev.y - downY > minDownPx) expandNotifications()
+                    }
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    return true
+                }
+                velocityTracker?.recycle()
+                velocityTracker = null
             }
         }
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun expandNotifications() {
+        // Best effort: hidden StatusBarManager API is blocked on some Android versions.
+        // When this app is the default Home app, a down swipe from the status bar is
+        // handled by SystemUI anyway.
+        runCatching {
+            val sbm = getSystemService("statusbar") ?: return
+            val method = sbm.javaClass.getMethod("expandNotificationsPanel")
+            method.isAccessible = true
+            method.invoke(sbm)
+        }
     }
 
     private fun refreshHome() {
@@ -326,7 +384,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
-                status.text = "Apps • Swipe right for Home"
+                status.text = "Apps • Swipe down for Home"
                 applyFilter()
                 refreshHome()
                 appsView.scheduleLayoutAnimation()
