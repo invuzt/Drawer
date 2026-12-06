@@ -1,14 +1,20 @@
 package dev.ender.drawer.nativeapp
 
 import android.animation.ValueAnimator
+import android.app.AlarmManager
 import android.app.role.RoleManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
+import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -27,7 +33,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.color.DynamicColors
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -52,7 +62,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var menuBtn: TextView
     private lateinit var homeAppsView: RecyclerView
     private lateinit var homeHint: TextView
-    private lateinit var homeTitle: TextView
+    private lateinit var clockText: TextView
+    private lateinit var dateText: TextView
+    private lateinit var alarmText: TextView
+    private lateinit var batteryText: TextView
     private lateinit var drawerPageView: View
     private lateinit var homePageView: View
 
@@ -117,13 +130,24 @@ class MainActivity : AppCompatActivity() {
         menuBtn = findViewById(R.id.menuBtn)
         homeAppsView = findViewById(R.id.homeApps)
         homeHint = findViewById(R.id.homeHint)
-        homeTitle = findViewById(R.id.homeTitle)
+        clockText = findViewById(R.id.clockText)
+        dateText = findViewById(R.id.dateText)
+        alarmText = findViewById(R.id.alarmText)
+        batteryText = findViewById(R.id.batteryText)
         drawerPageView = findViewById(R.id.drawerPage)
         homePageView = findViewById(R.id.homePage)
 
         homeAppsView.layoutManager = GridLayoutManager(this, 4)
         homeAppsView.adapter = homeAdapter
         homeAppsView.itemAnimator = null
+
+        // Keep bottom controls/grid clear of navigation buttons/gesture bar.
+        val rootFrame = findViewById<View>(R.id.rootFrame)
+        ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, bars.bottom)
+            insets
+        }
 
         pageHeightPx = resources.displayMetrics.heightPixels
         pageOffsetPx = pageHeightPx.toFloat()
@@ -167,14 +191,65 @@ class MainActivity : AppCompatActivity() {
         menuBtn.setOnClickListener { showMainMenu() }
 
         updateSortLabel()
+        updateClockWidget()
+        val batteryIntent = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (batteryIntent != null) updateBatteryWidget(batteryIntent)
+        widgetHandler.post(widgetTicker)
         loadApps()
+    }
+
+    override fun onDestroy() {
+        widgetHandler.removeCallbacks(widgetTicker)
+        runCatching { unregisterReceiver(batteryReceiver) }
+        super.onDestroy()
     }
 
     override fun onResume() {
         super.onResume()
+        updateClockWidget()
         refreshHomeButton()
         // Keep UI responsive; don't reload all icons on every resume.
         if (allApps.isNotEmpty()) applyFilter()
+    }
+
+    private val widgetHandler = Handler(Looper.getMainLooper())
+    private val widgetTicker = object : Runnable {
+        override fun run() {
+            updateClockWidget()
+            widgetHandler.postDelayed(this, 15_000L)
+        }
+    }
+
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent != null) updateBatteryWidget(intent)
+        }
+    }
+
+    private fun updateClockWidget() {
+        val now = Date()
+        clockText.text = DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(now)
+        dateText.text = DateFormat.getDateInstance(DateFormat.FULL, Locale.getDefault()).format(now)
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val info = runCatching { am.nextAlarmClockInfo }.getOrNull()
+        alarmText.text = if (info == null) {
+            "No alarm"
+        } else {
+            "Alarm • " + DateFormat.getTimeInstance(DateFormat.SHORT, Locale.getDefault()).format(Date(info.triggerTime))
+        }
+    }
+
+    private fun updateBatteryWidget(intent: Intent) {
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        batteryText.text = when {
+            pct < 0 -> "Battery • —"
+            status == BatteryManager.BATTERY_STATUS_FULL -> "Full • $pct%"
+            status == BatteryManager.BATTERY_STATUS_CHARGING -> "Charging • $pct%"
+            else -> "Battery • $pct%"
+        }
     }
 
     private fun loadPrefs() {
@@ -336,7 +411,6 @@ class MainActivity : AppCompatActivity() {
         homeAdapter.submit(pinned)
         homeHint.visibility = if (pinned.isEmpty()) View.VISIBLE else View.GONE
         homeAppsView.visibility = if (pinned.isEmpty()) View.GONE else View.VISIBLE
-        homeTitle.text = if (pinned.isEmpty()) "Home" else "Home • ${pinned.size} apps"
         if (pinned.isNotEmpty()) {
             val rows = ((pinned.size + 3) / 4).coerceAtMost(6)
             val itemHeightPx = ((iconSizeDp + 44) * resources.displayMetrics.density).toInt()
@@ -403,7 +477,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
-                status.text = "Apps • Swipe down for Home"
+                status.text = ""
                 applyFilter()
                 refreshHome()
                 appsView.scheduleLayoutAnimation()
