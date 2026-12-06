@@ -1,4 +1,4 @@
-use jni::objects::{GlobalRef, JObject, JValue};
+use jni::objects::{JObject, JValue};
 use jni::sys::{jint, jobject};
 use jni::{JNIEnv, JavaVM};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
@@ -29,13 +29,17 @@ where
     res
 }
 
-fn jstring_to_string(env: &mut JNIEnv<'_>, obj: JObject<'_>) -> String {
+fn jstring_to_string(env: &mut JNIEnv<'_>, obj: &JObject<'_>) -> String {
     if obj.is_null() {
         return String::new();
     }
-    env.get_string((&obj).into())
-        .map(|s| s.into())
-        .unwrap_or_default()
+    // Borrow the local ref as a JString without deleting it on drop.
+    let jstr = unsafe { jni::objects::JString::from_raw(obj.as_raw() as _) };
+    let out = unsafe { env.get_string(&jstr) }
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = jstr.into_raw();
+    out
 }
 
 fn category_for(env: &mut JNIEnv<'_>, pm: &JObject<'_>, package: &str) -> String {
@@ -143,7 +147,7 @@ fn drawable_to_image(env: &mut JNIEnv<'_>, drawable: &JObject<'_>) -> Option<Ima
     );
 
     let mut buf = vec![0i32; count as usize];
-    env.get_int_array_region((&pixels).into(), 0, &mut buf).ok()?;
+    env.get_int_array_region(&pixels, 0, &mut buf).ok()?;
 
     let mut rgba = SharedPixelBuffer::<Rgba8Pixel>::new(size as u32, size as u32);
     let slice = rgba.make_mut_slice();
@@ -217,29 +221,29 @@ pub fn load_apps() -> Result<Vec<AppEntry>, String> {
             env.push_local_frame(32).map_err(|e| format!("push_local_frame: {e}"))?;
 
             let resolve = match env.call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(i)]) {
-                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; } },
-                Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; }
+                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; } },
+                Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; }
             };
             let activity_info = match env.get_field(&resolve, "activityInfo", "Landroid/content/pm/ActivityInfo;") {
-                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; } },
-                Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; }
+                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; } },
+                Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; }
             };
             if activity_info.is_null() {
-                let _ = env.pop_local_frame(&JObject::null());
+                let _ = unsafe { env.pop_local_frame(&JObject::null()) };
                 continue;
             }
             let pkg_obj = match env.get_field(&activity_info, "packageName", "Ljava/lang/String;") {
-                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; } },
-                Err(_) => { let _ = env.pop_local_frame(&JObject::null()); continue; }
+                Ok(v) => match v.l() { Ok(o) => o, Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; } },
+                Err(_) => { let _ = unsafe { env.pop_local_frame(&JObject::null()) }; continue; }
             };
-            let package = jstring_to_string(env, pkg_obj);
+            let package = jstring_to_string(env, &pkg_obj);
             if package.is_empty() || seen.insert(package.clone(), true).is_some() {
-                let _ = env.pop_local_frame(&JObject::null());
+                let _ = unsafe { env.pop_local_frame(&JObject::null()) };
                 continue;
             }
             // skip self
             if package == "dev.ender.drawer.rust" {
-                let _ = env.pop_local_frame(&JObject::null());
+                let _ = unsafe { env.pop_local_frame(&JObject::null()) };
                 continue;
             }
 
@@ -254,7 +258,7 @@ pub fn load_apps() -> Result<Vec<AppEntry>, String> {
                 let s = env.call_method(&label_obj, "toString", "()Ljava/lang/String;", &[])
                     .and_then(|v| v.l())
                     .unwrap_or(JObject::null());
-                let n = jstring_to_string(env, s);
+                let n = jstring_to_string(env, &s);
                 if n.is_empty() { package.clone() } else { n }
             };
 
@@ -269,7 +273,7 @@ pub fn load_apps() -> Result<Vec<AppEntry>, String> {
             let category = category_for(env, &pm, &package);
 
             apps.push(AppEntry { id: package, name, category, icon });
-            let _ = env.pop_local_frame(&JObject::null());
+            let _ = unsafe { env.pop_local_frame(&JObject::null()) };
         }
 
         apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
@@ -365,7 +369,7 @@ pub fn is_default_home() -> bool {
             .map_err(|e| format!("{e}"))?
             .l()
             .map_err(|e| format!("{e}"))?;
-        let pkg = jstring_to_string(env, pkg_obj);
+        let pkg = jstring_to_string(env, &pkg_obj);
         let _ = env.delete_local_ref(activity_info);
         let _ = env.delete_local_ref(pkg_obj);
         let _ = env.delete_local_ref(resolve);
@@ -394,11 +398,11 @@ pub fn request_default_home() -> Result<(), String> {
         if !role_mgr.is_null() {
             let role_home = env.new_string("android.app.role.HOME").map_err(|e| format!("{e}"))?;
             let available = env
-                .call_method(&role_mgr, "isRoleAvailable", "(Ljava/lang/String;)Z", &[JValue::Object(&role_home.into())])
+                .call_method(&role_mgr, "isRoleAvailable", "(Ljava/lang/String;)Z", &[JValue::Object((&role_home).into())])
                 .and_then(|v| v.z())
                 .unwrap_or(false);
             let held = env
-                .call_method(&role_mgr, "isRoleHeld", "(Ljava/lang/String;)Z", &[JValue::Object(&role_home.into())])
+                .call_method(&role_mgr, "isRoleHeld", "(Ljava/lang/String;)Z", &[JValue::Object((&role_home).into())])
                 .and_then(|v| v.z())
                 .unwrap_or(false);
             if available && !held {
@@ -407,7 +411,7 @@ pub fn request_default_home() -> Result<(), String> {
                         &role_mgr,
                         "createRequestRoleIntent",
                         "(Ljava/lang/String;)Landroid/content/Intent;",
-                        &[JValue::Object(&role_home.into())],
+                        &[JValue::Object((&role_home).into())],
                     )
                     .map_err(|e| format!("createRequestRoleIntent: {e}"))?
                     .l()

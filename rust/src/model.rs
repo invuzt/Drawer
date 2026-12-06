@@ -1,5 +1,5 @@
 use crate::apps::AppEntry;
-use crate::{AppTile, CategoryChip};
+use crate::CategoryChip;
 use slint::{ModelRc, VecModel};
 
 pub fn categories(apps: &[AppEntry], selected: &str) -> ModelRc<CategoryChip> {
