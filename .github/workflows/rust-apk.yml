@@ -23,7 +23,7 @@ jobs:
           java-version: '21'
 
       - name: Get Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.85.0
         with:
           targets: aarch64-linux-android
 
