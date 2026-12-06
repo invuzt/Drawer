@@ -377,6 +377,18 @@ class AppLocalizationsJa extends AppLocalizations {
   String get system => 'システム';
 
   @override
+  String get homeApp => 'ホームアプリ';
+
+  @override
+  String get homeAppOn => 'Drawer がホームアプリです';
+
+  @override
+  String get homeAppOff => 'Drawer をホームアプリにする';
+
+  @override
+  String get homeAppFailed => 'ホームアプリの設定を開けませんでした。';
+
+  @override
   String get hideFromRecents => '最近のアプリに表示しない';
 
   @override
@@ -516,6 +528,15 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get setUpWallpaperBody => 'ガラスには壁紙の画像が必要です。あとで「設定 › 外観」から追加することもできます。';
+
+  @override
+  String get setUpHomeTitle => 'Drawer をホームアプリにしますか？';
+
+  @override
+  String get setUpHomeBody => 'Android が確認します。ホームを押すと、ランチャーの代わりに Drawer が開きます。';
+
+  @override
+  String get setAsDefault => '既定に設定';
 
   @override
   String get wallpaperChangedTitle => '壁紙が変わりました';

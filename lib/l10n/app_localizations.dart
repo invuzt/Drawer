@@ -761,6 +761,30 @@ abstract class AppLocalizations {
   /// **'System'**
   String get system;
 
+  /// No description provided for @homeApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Home app'**
+  String get homeApp;
+
+  /// No description provided for @homeAppOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Drawer is your Home app'**
+  String get homeAppOn;
+
+  /// No description provided for @homeAppOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Make Drawer your Home app'**
+  String get homeAppOff;
+
+  /// No description provided for @homeAppFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the Home app settings.'**
+  String get homeAppFailed;
+
   /// No description provided for @hideFromRecents.
   ///
   /// In en, this message translates to:
@@ -1036,6 +1060,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'The glass needs a picture of your wallpaper. You can also add it later in Settings › Appearance.'**
   String get setUpWallpaperBody;
+
+  /// No description provided for @setUpHomeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Make Drawer your Home app?'**
+  String get setUpHomeTitle;
+
+  /// No description provided for @setUpHomeBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Android will ask you to confirm. Drawer then opens when you press Home, instead of your launcher.'**
+  String get setUpHomeBody;
+
+  /// No description provided for @setAsDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Set as default'**
+  String get setAsDefault;
 
   /// No description provided for @wallpaperChangedTitle.
   ///

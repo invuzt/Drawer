@@ -61,6 +61,13 @@ Future<void> left(WidgetTester tester) => tester.binding.defaultBinaryMessenger.
   (_) {},
 );
 
+/// What Android tells when Home is pressed while Drawer is the Home app (see Native.onHome).
+Future<void> homePressed(WidgetTester tester) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+  'drawer/apps',
+  const StandardMethodCodec().encodeMethodCall(const MethodCall('homePressed')),
+  (_) {},
+);
+
 /// Android takes the drawer to the background, and brings it back.
 Future<void> awayAndBack(WidgetTester tester) async {
   for (final state in [
@@ -125,6 +132,9 @@ void main() {
   // The web pages opened in the browser, and whether there is one to open them.
   final opened = <String>[];
   var browser = true;
+  // Whether Android has Drawer as its Home app, and how often it was asked to make it so.
+  var isHome = false;
+  var homeRequests = 0;
 
   setUp(() {
     // What the tiles follow while an icon is moved, as no drag left it.
@@ -136,6 +146,9 @@ void main() {
     hiddenFromRecents.clear();
     opened.clear();
     browser = true;
+    isHome = false;
+    homeRequests = 0;
+    Native.home.value = false;
     savedFiles.clear();
     pickedText = null;
     picking = null;
@@ -200,6 +213,13 @@ void main() {
         case 'hideFromRecents':
           hiddenFromRecents.add((call.arguments as Map)['hide'] as bool);
           return null;
+        case 'isDefaultLauncher':
+          return isHome;
+        case 'requestDefaultLauncher':
+          // Android's own question is not drawn here: it is taken as answered yes.
+          homeRequests++;
+          isHome = true;
+          return true;
         case 'excludeBackGesture':
           excluded.add(((call.arguments as Map)['rects'] as List).cast<int>());
           return null;
@@ -1014,6 +1034,23 @@ void main() {
       expect(tester.getTopLeft(find.text('Communication')).dy, rest);
     });
 
+    testWidgets('as the Home app, Back and a pull leave it open', (tester) async {
+      Native.home.value = true;
+      await open(tester);
+      final rest = tester.getTopLeft(find.text('Communication')).dy;
+      await tester.drag(find.text('WhatsApp'), const Offset(0, 200));
+      await tester.pumpAndSettle();
+      // There is no screen behind the home screen: the pull springs back, and nothing closes.
+      expect(closed, 0);
+      expect(drawn(tester), isTrue);
+      expect(tester.getTopLeft(find.text('Communication')).dy, rest);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(closed, 0);
+      expect(drawn(tester), isTrue);
+      expect(tester.getTopLeft(find.text('Communication')).dy, rest);
+    });
+
     testWidgets('from the top of a grid that scrolls', (tester) async {
       final store = await open(tester);
       store.setApps([
@@ -1411,6 +1448,53 @@ void main() {
     expect(find.text('No app can open this link.'), findsOneWidget);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('Settings › System makes Drawer the Home app', (tester) async {
+    final store = DrawerStore();
+    await tester.pumpWidget(drawer(store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.ellipsis));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await reveal(tester, find.text('Home app'));
+    expect(find.text('Make Drawer your Home app'), findsOneWidget);
+    await tester.tap(find.text('Make Drawer your Home app'));
+    await tester.pumpAndSettle();
+    // Android alone makes the choice: Drawer asked, and is told whether it was made so.
+    expect(homeRequests, 1);
+    expect(find.text('Drawer is your Home app'), findsOneWidget);
+  });
+
+  testWidgets('the first start offers to make Drawer the Home app, once', (tester) async {
+    final store = DrawerStore()..askForHome = true;
+    await tester.pumpWidget(drawer(store));
+    await tester.pumpAndSettle();
+    expect(find.text('Make Drawer your Home app?'), findsOneWidget);
+    expect(store.askForHome, isFalse); // asked: not again
+    await tester.tap(find.text('Set as default'));
+    await tester.pumpAndSettle();
+    expect(homeRequests, 1);
+    expect(Native.home.value, isTrue);
+    expect(find.text('Make Drawer your Home app?'), findsNothing);
+  });
+
+  testWidgets('Home goes back to the apps from a Settings page', (tester) async {
+    final store = DrawerStore();
+    await tester.pumpWidget(drawer(store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(CupertinoIcons.ellipsis));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScaffold), findsOneWidget);
+
+    await homePressed(tester);
+    await tester.pumpAndSettle();
+    // Home leads to the home screen: the drawer's apps, with Settings gone.
+    expect(find.byType(SettingsScaffold), findsNothing);
+    expect(find.text('WhatsApp'), findsOneWidget);
   });
 
   testWidgets('Add folder in the menu opens a new, empty folder', (tester) async {

@@ -376,6 +376,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get system => '系统';
 
   @override
+  String get homeApp => '主屏幕应用';
+
+  @override
+  String get homeAppOn => 'Drawer 是主屏幕应用';
+
+  @override
+  String get homeAppOff => '将 Drawer 设为主屏幕应用';
+
+  @override
+  String get homeAppFailed => '无法打开主屏幕应用设置。';
+
+  @override
   String get hideFromRecents => '在最近任务中隐藏';
 
   @override
@@ -514,6 +526,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get setUpWallpaperBody => '玻璃效果需要一张壁纸图片。你也可以稍后在“设置 › 外观”中添加。';
+
+  @override
+  String get setUpHomeTitle => '将 Drawer 设为主屏幕应用？';
+
+  @override
+  String get setUpHomeBody => 'Android 会请你确认。之后按主屏幕键时，Drawer 会代替启动器打开。';
+
+  @override
+  String get setAsDefault => '设为默认';
 
   @override
   String get wallpaperChangedTitle => '你的壁纸已更改';
@@ -1047,6 +1068,18 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get system => '系統';
 
   @override
+  String get homeApp => '主畫面應用程式';
+
+  @override
+  String get homeAppOn => 'Drawer 是主畫面應用程式';
+
+  @override
+  String get homeAppOff => '將 Drawer 設為主畫面應用程式';
+
+  @override
+  String get homeAppFailed => '無法開啟主畫面應用程式設定。';
+
+  @override
   String get hideFromRecents => '從最近使用中隱藏';
 
   @override
@@ -1185,6 +1218,15 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get setUpWallpaperBody => '玻璃效果需要一張桌布的圖片。你也可以稍後在「設定 › 外觀」中新增。';
+
+  @override
+  String get setUpHomeTitle => '將 Drawer 設為主畫面應用程式？';
+
+  @override
+  String get setUpHomeBody => 'Android 會請你確認。之後按下主畫面鍵時，Drawer 會取代啟動器開啟。';
+
+  @override
+  String get setAsDefault => '設為預設';
 
   @override
   String get wallpaperChangedTitle => '你的桌布已變更';

@@ -382,6 +382,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get system => 'System';
 
   @override
+  String get homeApp => 'Home app';
+
+  @override
+  String get homeAppOn => 'Drawer is your Home app';
+
+  @override
+  String get homeAppOff => 'Make Drawer your Home app';
+
+  @override
+  String get homeAppFailed => 'Could not open the Home app settings.';
+
+  @override
   String get hideFromRecents => 'Hide from Recents';
 
   @override
@@ -527,6 +539,16 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get setUpWallpaperBody =>
       'The glass needs a picture of your wallpaper. You can also add it later in Settings › Appearance.';
+
+  @override
+  String get setUpHomeTitle => 'Make Drawer your Home app?';
+
+  @override
+  String get setUpHomeBody =>
+      'Android will ask you to confirm. Drawer then opens when you press Home, instead of your launcher.';
+
+  @override
+  String get setAsDefault => 'Set as default';
 
   @override
   String get wallpaperChangedTitle => 'Your wallpaper changed';

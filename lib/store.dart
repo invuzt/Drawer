@@ -232,22 +232,37 @@ class DrawerStore extends ChangeNotifier {
     _save();
   }
 
+  /// Whether to offer, at the start, to make Drawer the Home app: at the first start, and
+  /// until it has been offered once (see [homeAsked]). Found when the saved state is loaded,
+  /// so never in a store that was not loaded.
+  bool askForHome = false;
+
+  /// Drawer has been offered as the Home app: it is not offered again.
+  void homeAsked() {
+    if (!askForHome) return;
+    askForHome = false;
+    _save();
+  }
+
   // ---- Loading and saving ----
 
   Future<void> load() async {
     final f = file;
     var asked = false;
+    var askedHome = false;
     if (f != null && f.existsSync()) {
       try {
         final saved = jsonDecode(await f.readAsString()) as Map<String, Object?>;
         _fromJson(saved);
         asked = saved['askedForWallpaper'] == true;
+        askedHome = saved['askedForHome'] == true;
       } catch (e) {
         debugPrint('Could not read ${f.path}: $e');
       }
     }
     // Not with a picture already there (from before this was asked).
     askForWallpaper = !asked && appearance.wallpaper == null;
+    askForHome = !askedHome;
     _measureWallpaper();
   }
 
@@ -317,6 +332,7 @@ class DrawerStore extends ChangeNotifier {
     'gestures': gestures,
     'hideFromRecents': hideFromRecents,
     'askedForWallpaper': !askForWallpaper,
+    'askedForHome': !askForHome,
     'appearance': appearance.toJson(),
     'wallpaperLight': _wallpaperLight,
     'wallpaperLightOf': _wallpaperLightOf,
@@ -336,7 +352,13 @@ class DrawerStore extends ChangeNotifier {
   String exportBackup({DateTime? now}) {
     // As plain JSON first: the saved state holds objects that turn into it.
     final state = jsonDecode(jsonEncode(toJson())) as Map<String, Object?>;
-    for (final key in const ['wallpaperLight', 'wallpaperLightOf', 'accent', 'askedForWallpaper']) {
+    for (final key in const [
+      'wallpaperLight',
+      'wallpaperLightOf',
+      'accent',
+      'askedForWallpaper',
+      'askedForHome',
+    ]) {
       state.remove(key);
     }
     final look = state['appearance']! as Map<String, Object?>;

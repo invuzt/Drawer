@@ -383,6 +383,19 @@ class AppLocalizationsDe extends AppLocalizations {
   String get system => 'System';
 
   @override
+  String get homeApp => 'Start-App';
+
+  @override
+  String get homeAppOn => 'Drawer ist deine Start-App';
+
+  @override
+  String get homeAppOff => 'Drawer als Start-App festlegen';
+
+  @override
+  String get homeAppFailed =>
+      'Die Einstellungen für die Start-App lassen sich nicht öffnen.';
+
+  @override
   String get hideFromRecents => 'In „Letzte Apps“ ausblenden';
 
   @override
@@ -529,6 +542,16 @@ class AppLocalizationsDe extends AppLocalizations {
   @override
   String get setUpWallpaperBody =>
       'Das Glas braucht ein Bild deines Hintergrunds. Du kannst es auch später unter Einstellungen › Darstellung hinzufügen.';
+
+  @override
+  String get setUpHomeTitle => 'Drawer als Start-App festlegen?';
+
+  @override
+  String get setUpHomeBody =>
+      'Android fragt dich um Bestätigung. Drawer öffnet sich dann beim Drücken der Home-Taste statt deines Launchers.';
+
+  @override
+  String get setAsDefault => 'Als Standard festlegen';
 
   @override
   String get wallpaperChangedTitle => 'Dein Hintergrund hat sich geändert';

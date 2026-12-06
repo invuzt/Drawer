@@ -4,6 +4,10 @@ What changed in each version of Drawer. A version's number is the one in `pubspe
 
 ## [Unreleased]
 
+### Added
+
+- Drawer can be your Home app: **⋯ › Settings › System › Home app** asks Android to make it so, and Android shows its own confirmation (Android 10 and later; before that, the Home app screen in Settings). Drawer then opens when you press Home, instead of your launcher, and Home goes back to your apps from a folder or Settings. The first start offers it once.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed

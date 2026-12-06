@@ -1,7 +1,9 @@
 package dev.ender.drawer
 
 import android.app.ActivityManager
+import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -9,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterActivityLaunchConfigs.BackgroundMode
 import io.flutter.embedding.android.RenderMode
@@ -72,10 +75,102 @@ class MainActivity : FlutterActivity() {
     }
 
     // Back on the App page (and swiping it closed) leaves the drawer running in the
-    // background rather than closing it, so it opens again at once.
+    // background rather than closing it, so it opens again at once. As the Home app there is
+    // no screen behind it to leave for: Home is Drawer.
     override fun popSystemNavigator(): Boolean {
+        if (isDefaultLauncher()) return true
         moveTaskToBack(true)
         return true
+    }
+
+    /**
+     * Home was pressed while Drawer is the Home app: back to the App page, whatever is open
+     * over it, as Home leads to the home screen. Drawer's task is already in front, so
+     * Android starts it again rather than making a new one (its launch mode is singleTask).
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            setIntent(intent)
+            channel?.invokeMethod("homePressed", null)
+        }
+    }
+
+    /**
+     * Whether Android has Drawer as its Home app now: its role on Android 10 and later, and
+     * before that whichever app the Home intent resolves to.
+     */
+    private fun isDefaultLauncher(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = getSystemService(RoleManager::class.java)
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                return roles.isRoleHeld(RoleManager.ROLE_HOME)
+            }
+        }
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo
+            ?.packageName == packageName
+    }
+
+    private var pendingHome: MethodChannel.Result? = null
+
+    /**
+     * Asks for Drawer to be the Home app. Android alone makes the choice: from Android 10 its
+     * own question (the Home role), before that the Home app screen in Settings. Answers
+     * whether Drawer is the Home app once the user was asked, or fails if this phone has no
+     * screen to ask in.
+     */
+    private fun requestDefaultLauncher(result: MethodChannel.Result) {
+        if (isDefaultLauncher()) {
+            result.success(true)
+            return
+        }
+        pendingHome?.success(false)
+        pendingHome = result
+        if (startHomeRequest()) return
+        pendingHome = null
+        result.error("failed", null, null)
+    }
+
+    /** Starts the screen where Drawer is made Home; false if this phone has none of them. */
+    private fun startHomeRequest(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = getSystemService(RoleManager::class.java)
+            if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                try {
+                    startActivityForResult(roles.createRequestRoleIntent(RoleManager.ROLE_HOME), ASK_HOME)
+                    return true
+                } catch (e: Exception) {
+                    android.util.Log.w("Drawer", "No screen to choose the Home app: $e")
+                }
+            }
+        }
+        val screens = listOf(
+            Intent(Settings.ACTION_HOME_SETTINGS),
+            Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+        )
+        for (screen in screens) {
+            try {
+                startActivityForResult(screen, ASK_HOME)
+                return true
+            } catch (e: Exception) {
+                android.util.Log.w("Drawer", "No Home app settings: $e")
+            }
+        }
+        return false
+    }
+
+    /** The Home app last told of, so that Dart hears of a change once. */
+    private var wasHome: Boolean? = null
+
+    /** Tells Dart of a change of Home app, for the System setting and for Back. */
+    private fun homeChanged() {
+        val now = isDefaultLauncher()
+        if (wasHome == now) return
+        wasHome = now
+        channel?.invokeMethod("homeChanged", now)
     }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
@@ -86,6 +181,8 @@ class MainActivity : FlutterActivity() {
         channel?.setMethodCallHandler { call, result ->
             when (call.method) {
                 "dataDir" -> result.success(filesDir.absolutePath)
+                "isDefaultLauncher" -> result.success(isDefaultLauncher())
+                "requestDefaultLauncher" -> requestDefaultLauncher(result)
                 "getApps" -> background(result) { apps.list() }
                 "getIcon" -> {
                     val component = call.argument<String>("component")!!
@@ -202,6 +299,9 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         startedHere = false
+        // The user may have made Drawer the Home app since it was last here (in Android's
+        // settings, or in the question Drawer asked): the System setting and Back follow it.
+        homeChanged()
     }
 
     // The user is leaving for elsewhere: Home, Recents, another app. Android has not yet
@@ -308,6 +408,13 @@ class MainActivity : FlutterActivity() {
     // FlutterActivity is a plain Activity, so results come here rather than to an
     // ActivityResultLauncher.
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == ASK_HOME) {
+            val result = pendingHome ?: return
+            pendingHome = null
+            homeChanged()
+            result.success(isDefaultLauncher())
+            return
+        }
         if (requestCode == CAPTURE_WALLPAPER) {
             val result = pendingCapture ?: return
             pendingCapture = null
@@ -401,6 +508,7 @@ class MainActivity : FlutterActivity() {
         private const val CAPTURE_WALLPAPER = 43
         private const val SAVE_TEXT = 44
         private const val PICK_TEXT = 45
+        private const val ASK_HOME = 46
         private const val MAX_TEXT = 8 * 1024 * 1024
     }
 }

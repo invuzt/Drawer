@@ -123,6 +123,27 @@ class Native {
   /// the choice, for the next start.
   static Future<void> setHideFromRecents(bool hide) => _apps.invokeMethod('hideFromRecents', {'hide': hide});
 
+  /// Whether Android has Drawer as its Home app now, as the System setting and Back follow
+  /// it. Read at the start ([checkHome]), and kept up to date as Android tells of a change
+  /// (`homeChanged` in MainActivity.kt).
+  static final ValueNotifier<bool> home = ValueNotifier(false);
+
+  /// Reads whether Drawer is the Home app now.
+  static Future<bool> checkHome() async {
+    final now = await _apps.invokeMethod<bool>('isDefaultLauncher').catchError((Object _) => false);
+    home.value = now ?? false;
+    return now ?? false;
+  }
+
+  /// Asks Android to make Drawer the Home app: its own question on Android 10 and later, the
+  /// Home app screen in Settings before that. Answers whether Drawer is the Home app after the
+  /// user was asked. Android alone makes the choice.
+  static Future<bool> requestHome() async {
+    final now = await _apps.invokeMethod<bool>('requestDefaultLauncher') ?? false;
+    home.value = now;
+    return now;
+  }
+
   /// Lets the user pick a picture of their wallpaper (a screenshot of the home screen, or the
   /// wallpaper image); returns the paths of its copy and of a copy blurred by [amount], or null
   /// if none was picked.
@@ -155,10 +176,17 @@ class Native {
     _listen();
   }
 
-  static VoidCallback? _onShown, _onLeft;
+  /// Called when Home is pressed while Drawer is the Home app: back to the app page, whatever
+  /// is open over it, as Home leads to the home screen.
+  static set onHome(VoidCallback? callback) {
+    _onHome = callback;
+    _listen();
+  }
+
+  static VoidCallback? _onShown, _onLeft, _onHome;
 
   static void _listen() => _apps.setMethodCallHandler(
-    _onShown == null && _onLeft == null
+    _onShown == null && _onLeft == null && _onHome == null
         ? null
         : (call) async {
             switch (call.method) {
@@ -166,6 +194,10 @@ class Native {
                 _onShown?.call();
               case 'left':
                 _onLeft?.call();
+              case 'homePressed':
+                _onHome?.call();
+              case 'homeChanged':
+                home.value = call.arguments as bool? ?? false;
             }
           },
   );

@@ -425,15 +425,20 @@ void main() {
     final first = DrawerStore(file: fresh);
     await first.load();
     expect(first.askForWallpaper, isTrue);
+    // The Home app is offered at the first start too, until it has been once.
+    expect(first.askForHome, isTrue);
     await fresh.writeAsString(jsonEncode(first.toJson()));
     final second = DrawerStore(file: fresh);
     await second.load();
     expect(second.askForWallpaper, isTrue); // left before it was asked
+    expect(second.askForHome, isTrue); // left before it was asked
     second.wallpaperAsked();
+    second.homeAsked();
     await fresh.writeAsString(jsonEncode(second.toJson()));
     final third = DrawerStore(file: fresh);
     await third.load();
     expect(third.askForWallpaper, isFalse);
+    expect(third.askForHome, isFalse);
     await dir.delete(recursive: true);
   });
 
