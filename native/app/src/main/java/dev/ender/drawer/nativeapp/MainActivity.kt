@@ -193,6 +193,25 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString("home_apps", homeIds.joinToString(",")).apply()
     }
 
+    private fun goHomeInstant() {
+        // Pressing Home brings this same activity forward; land on Home, not Drawer.
+        pageAnimator?.cancel()
+        pageOffsetPx = pageHeightPx.toFloat()
+        isHomePage = true
+        applyPageOffset()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        goHomeInstant()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        goHomeInstant()
+    }
+
     private fun applyPageOffset() {
         if (pageHeightPx <= 0) return
         drawerPageView.translationY = pageOffsetPx
