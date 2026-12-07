@@ -207,12 +207,14 @@ class MainActivity : AppCompatActivity() {
         val batteryIntent = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (batteryIntent != null) updateBatteryWidget(batteryIntent)
         widgetHandler.post(widgetTicker)
+        registerPackageEvents()
         loadApps()
     }
 
     override fun onDestroy() {
         widgetHandler.removeCallbacks(widgetTicker)
         runCatching { unregisterReceiver(batteryReceiver) }
+        runCatching { unregisterReceiver(packageReceiver) }
         super.onDestroy()
     }
 
@@ -492,6 +494,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val iconCache = HashMap<String, Drawable>()
+
+    private val packageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val pkg = intent.data?.schemeSpecificPart ?: return
+            when (action) {
+                Intent.ACTION_PACKAGE_ADDED,
+                Intent.ACTION_PACKAGE_REMOVED,
+                Intent.ACTION_PACKAGE_CHANGED,
+                Intent.ACTION_PACKAGE_REPLACED -> {
+                    // A changed or updated package may have a new icon and label.
+                    iconCache.remove(pkg)
+                    if (action == Intent.ACTION_PACKAGE_REMOVED && !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                        hidden.remove(pkg)
+                        saveHidden()
+                        homeIds.remove(pkg)
+                        saveHome()
+                    }
+                    loadApps()
+                }
+            }
+        }
+    }
+
+    private fun registerPackageEvents() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        registerReceiver(packageReceiver, filter)
+    }
 
     private fun loadApps() {
         if (allApps.isEmpty()) status.text = "Loading apps…"
