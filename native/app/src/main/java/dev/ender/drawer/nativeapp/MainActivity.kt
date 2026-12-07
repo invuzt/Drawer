@@ -1204,14 +1204,14 @@ class MainActivity : AppCompatActivity() {
         val margin = dp(18f)
         val offset = dp(10f)
         val left = (anchorX - panelWidth / 2f)
-            .coerceIn(margin.toFloat(), maxOf(margin.toFloat(), screenW - panelWidth - margin))
+            .coerceIn(margin.toFloat(), maxOf(margin.toFloat(), (screenW - panelWidth - margin).toFloat()))
         var flipped = false
         var top = anchorY + offset
         if (top + panelHeight > screenH - margin) {
             flipped = true
             top = anchorY - panelHeight - offset
         }
-        top = top.coerceIn(margin.toFloat(), maxOf(margin.toFloat(), screenH - panelHeight - margin))
+        top = top.coerceIn(margin.toFloat(), maxOf(margin.toFloat(), (screenH - panelHeight - margin).toFloat()))
 
         val lp = FrameLayout.LayoutParams(panelWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.leftMargin = left.toInt()
