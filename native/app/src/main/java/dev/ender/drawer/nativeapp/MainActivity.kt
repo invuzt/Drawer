@@ -42,8 +42,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.text.DateFormat
 import java.util.Date
+import java.io.File
 import java.util.Locale
 import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class AppEntry(
     val id: String,
@@ -755,13 +758,71 @@ class MainActivity : AppCompatActivity() {
             append("dp")
             append("\n\n")
             append("Usage access: not used. Order is stored locally on this device.")
+            append("\n\n")
+            append("Backup stores which apps sit on Home and which are hidden. Restore puts the saved layout back.")
         }
         AlertDialog.Builder(this)
             .setTitle("Settings")
             .setMessage(msg)
-            .setPositiveButton("Set as Home") { _, _ -> requestDefaultHome() }
+            .setPositiveButton("Backup apps") { _, _ -> createBackup() }
+            .setNegativeButton("Restore apps") { _, _ -> restoreBackup() }
             .setNeutralButton("Close", null)
             .show()
+    }
+
+    private fun currentBackupJson(): String {
+        val jo = JSONObject()
+        jo.put("hidden", JSONArray(hidden))
+        jo.put("homeIds", JSONArray(homeIds))
+        jo.put("iconSize", iconSizeDp)
+        jo.put("sortMode", sortMode.name)
+        return jo.toString()
+    }
+
+    private fun createBackup() {
+        val json = currentBackupJson()
+        prefs.edit().putString("backup_json", json).apply()
+        val dir = getExternalFilesDir(null) ?: run {
+            Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val target = File(File(dir, "backups"), "drawer_backup.json")
+        runCatching {
+            target.parentFile?.mkdirs()
+            target.writeText(json)
+        }
+        Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun restoreBackup() {
+        val json = runCatching { File(getExternalFilesDir(null), "backups/drawer_backup.json")?.readText() }
+            .getOrNull()
+            ?: prefs.getString("backup_json", null)
+            ?: run {
+                Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
+                return
+            }
+        val jo = runCatching { JSONObject(json) }.getOrNull() ?: run {
+            Toast.makeText(this, "Backup is not valid", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val hiddenNow = (jo.optJSONArray("hidden")?.toList() ?: emptyList<Any>()).filterIsInstance<String>().toMutableSet()
+        val homeNow = (jo.optJSONArray("homeIds")?.toList() ?: emptyList<Any>()).filterIsInstance<String>().toMutableList()
+        hidden.clear()
+        hidden.addAll(hiddenNow)
+        homeIds.clear()
+        homeIds.addAll(homeNow)
+        iconSizeDp = jo.optInt("iconSize", iconSizeDp).coerceIn(40, 72)
+        sortMode = runCatching { SortMode.valueOf(jo.optString("sortMode", SortMode.RECENT.name)) }.getOrDefault(SortMode.RECENT)
+        prefs.edit().putStringSet("hidden", hidden).putString("home_apps", homeIds.joinToString(","))
+            .putInt("icon_size_dp", iconSizeDp).putString("sort_mode", sortMode.name).apply()
+        saveHidden()
+        saveHome()
+        applyFilter()
+        appAdapter.notifyDataSetChanged()
+        homeAdapter.notifyDataSetChanged()
+        refreshHome()
+        Toast.makeText(this, "Backup restored", Toast.LENGTH_SHORT).show()
     }
 
     private fun isDefaultHome(): Boolean {
