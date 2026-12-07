@@ -5,12 +5,28 @@
     android:layout_height="match_parent"
     android:background="?attr/colorSurface">
 
-    <!-- Home starts off-screen to the left; swipe right from Drawer reveals it. -->
     <include
         android:id="@+id/homePage"
         layout="@layout/page_home"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!-- Top protective scrim: hides the clock/widgets under the status area
+         while the drawer rises. Height is set to statusBar + 64dp in code. -->
+    <View
+        android:id="@+id/topScrimView"
+        android:layout_width="match_parent"
+        android:layout_height="64dp"
+        android:background="@drawable/top_scrim_bg"
+        android:visibility="invisible" />
+
+    <!-- Main drawer scrim: alpha follows opening progress p^1.2 up to 0.92. -->
+    <View
+        android:id="@+id/scrimView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#FF000000"
+        android:visibility="invisible" />
 
     <include
         android:id="@+id/drawerPage"
