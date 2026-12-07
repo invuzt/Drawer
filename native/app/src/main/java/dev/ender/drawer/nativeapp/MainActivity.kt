@@ -57,6 +57,9 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -118,6 +121,27 @@ class MainActivity : AppCompatActivity() {
     private val springCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
             stepSpring(frameTimeNanos)
+        }
+    }
+
+    // Bottom overscroll (stretch + bounce) for the drawer grid:
+    // d_eff = d_max * (1 - e^(-alpha * raw / d_max)), d_max = 84dp, alpha = 1.8.
+    // Rows stretch s_y = 1 + 0.10 * (|raw|/d_max)^0.85 and shift up by
+    // d_eff * e^(-0.65 * r), r = row index from the bottom edge. On release a
+    // damped spring (same k / zeta as the pager) bounces the displacement to 0,
+    // starting from the finger's release velocity converted into d_eff space.
+    private val overscrollAlpha = 1.8f
+    private var overscrollRawPx = 0f
+    private var overscrollActive = false
+    private var overscrollLastY = 0f
+    private var overscrollTracker: VelocityTracker? = null
+    private var overscrollValuePx = 0f
+    private var overscrollVelocityPxPerSec = 0f
+    private var overscrollSpringRunning = false
+    private var overscrollLastFrameNs = 0L
+    private val overscrollCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            stepOverscrollSpring(frameTimeNanos)
         }
     }
 
@@ -264,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         appsView.adapter = appAdapter
         appsView.itemAnimator = null
         appsView.setItemViewCacheSize(20)
+        appsView.setOnTouchListener { _, ev -> onDrawerGridTouch(ev) }
 
         loadPrefs()
 
@@ -296,6 +321,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopSpring()
+        stopOverscrollSpring()
         Choreographer.getInstance().removeFrameCallback(wiggleCallback)
         widgetHandler.removeCallbacks(widgetTicker)
         runCatching { unregisterReceiver(batteryReceiver) }
@@ -450,6 +476,154 @@ class MainActivity : AppCompatActivity() {
         springRunning = false
         Choreographer.getInstance().removeFrameCallback(springCallback)
         springLastFrameNs = 0L
+    }
+
+    private fun overscrollMaxPx(): Float = 84f * resources.displayMetrics.density
+
+    private fun overscrollEffectivePx(): Float {
+        val dMax = overscrollMaxPx()
+        return dMax * (1f - exp(-overscrollAlpha * overscrollRawPx / dMax))
+    }
+
+    private fun beginOverscrollTouch(ev: MotionEvent) {
+        overscrollLastY = ev.y
+        overscrollTracker?.recycle()
+        overscrollTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
+        if (overscrollSpringRunning) {
+            // Grab the bounce mid-flight: convert the current visual
+            // displacement back into raw pull so the drag continues
+            // from exactly where the grid is.
+            stopOverscrollSpring()
+            val dMax = overscrollMaxPx()
+            val frac = (overscrollValuePx / dMax).coerceIn(0f, 0.95f)
+            overscrollRawPx = if (frac <= 0f) 0f else (-dMax / overscrollAlpha) * ln(1f - frac)
+            overscrollActive = overscrollValuePx > 0.5f
+            if (overscrollActive) {
+                applyOverscrollAmount(overscrollValuePx)
+            } else {
+                resetOverscrollItems()
+            }
+        } else {
+            overscrollRawPx = 0f
+            overscrollActive = false
+        }
+    }
+
+    private fun onDrawerGridTouch(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> beginOverscrollTouch(ev)
+            MotionEvent.ACTION_MOVE -> {
+                // The first touch usually lands on a tile; the grid only sees
+                // events once it intercepts the scroll, so begin there too.
+                if (overscrollTracker == null) {
+                    beginOverscrollTouch(ev)
+                    return false
+                }
+                overscrollTracker?.addMovement(ev)
+                val dy = ev.y - overscrollLastY
+                overscrollLastY = ev.y
+                if (!appsView.canScrollVertically(1) && dy < 0f) {
+                    // At the bottom edge, further upward travel becomes pull.
+                    overscrollRawPx += -dy
+                    overscrollActive = true
+                    applyOverscrollAmount(overscrollEffectivePx())
+                } else if (overscrollActive && dy > 0f) {
+                    overscrollRawPx = (overscrollRawPx - dy).coerceAtLeast(0f)
+                    if (overscrollRawPx == 0f) {
+                        overscrollActive = false
+                        resetOverscrollItems()
+                    } else {
+                        applyOverscrollAmount(overscrollEffectivePx())
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (overscrollActive) {
+                    overscrollTracker?.computeCurrentVelocity(1000)
+                    val vy = overscrollTracker?.yVelocity ?: 0f
+                    // Finger velocity mapped into displacement space: the
+                    // derivative of d_eff at the current raw pull.
+                    val dMax = overscrollMaxPx()
+                    val derivative = overscrollAlpha * exp(-overscrollAlpha * overscrollRawPx / dMax)
+                    overscrollValuePx = overscrollEffectivePx()
+                    overscrollRawPx = 0f
+                    overscrollActive = false
+                    startOverscrollBounce((-vy * derivative).coerceIn(-4000f, 4000f))
+                }
+                overscrollTracker?.recycle()
+                overscrollTracker = null
+            }
+        }
+        return false
+    }
+
+    private fun applyOverscrollAmount(amountPx: Float) {
+        val dMax = overscrollMaxPx()
+        val norm = (amountPx / dMax).coerceIn(0f, 1f)
+        val stretch = 0.10f * norm.pow(0.85f)
+        val tops = (0 until appsView.childCount)
+            .map { appsView.getChildAt(it).top }
+            .distinct()
+            .sortedDescending()
+        for (i in 0 until appsView.childCount) {
+            val child = appsView.getChildAt(i)
+            val r = tops.indexOf(child.top).coerceAtLeast(0)
+            val w = exp(-0.65f * r)
+            child.translationY = -amountPx * w
+            child.pivotY = 0f
+            child.scaleY = 1f + stretch * w
+        }
+    }
+
+    private fun resetOverscrollItems() {
+        for (i in 0 until appsView.childCount) {
+            val child = appsView.getChildAt(i)
+            child.translationY = 0f
+            child.scaleY = 1f
+        }
+    }
+
+    private fun startOverscrollBounce(initialVelocityPxPerSec: Float) {
+        stopOverscrollSpring()
+        overscrollVelocityPxPerSec = initialVelocityPxPerSec
+        if (abs(overscrollValuePx) < 0.5f && abs(overscrollVelocityPxPerSec) < 1f) {
+            overscrollValuePx = 0f
+            resetOverscrollItems()
+            return
+        }
+        overscrollSpringRunning = true
+        overscrollLastFrameNs = 0L
+        Choreographer.getInstance().postFrameCallback(overscrollCallback)
+    }
+
+    private fun stopOverscrollSpring() {
+        overscrollSpringRunning = false
+        Choreographer.getInstance().removeFrameCallback(overscrollCallback)
+        overscrollLastFrameNs = 0L
+    }
+
+    private fun stepOverscrollSpring(frameTimeNanos: Long) {
+        if (!overscrollSpringRunning) return
+        if (overscrollLastFrameNs == 0L) overscrollLastFrameNs = frameTimeNanos
+        var remaining = ((frameTimeNanos - overscrollLastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+        overscrollLastFrameNs = frameTimeNanos
+        while (remaining > 0f) {
+            val dt = remaining.coerceAtMost(1f / 240f)
+            val accel = -springStiffness * overscrollValuePx -
+                springDamping * overscrollVelocityPxPerSec
+            overscrollVelocityPxPerSec += accel * dt
+            overscrollValuePx += overscrollVelocityPxPerSec * dt
+            remaining -= dt
+        }
+        if (abs(overscrollValuePx) < 0.5f && abs(overscrollVelocityPxPerSec) < 25f) {
+            overscrollSpringRunning = false
+            overscrollValuePx = 0f
+            overscrollVelocityPxPerSec = 0f
+            resetOverscrollItems()
+            return
+        }
+        applyOverscrollAmount(overscrollValuePx)
+        Choreographer.getInstance().postFrameCallback(overscrollCallback)
     }
 
     private fun snapDrawerOpen(open: Boolean, initialVelocityPxPerSec: Float = 0f) {
@@ -1252,6 +1426,7 @@ class AppVH(
         itemView.scaleX = 1f
         itemView.scaleY = 1f
         itemView.rotation = 0f
+        itemView.translationY = 0f
         name.text = app.name
         val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
         icon.setImageDrawable(toRoundedIcon(app.icon, size))
