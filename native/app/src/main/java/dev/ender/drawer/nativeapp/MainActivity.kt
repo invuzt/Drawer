@@ -9,6 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -81,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private var hidden: MutableSet<String> = linkedSetOf()
     private var iconSizeDp: Int = 54
     private val homeIds = mutableListOf<String>()
+    private val iconOverrides = mutableMapOf<String, String>()
 
     // Vertical pager: drawer translationY 0 = Drawer open, pageHeight = Home visible.
     private var pageHeightPx: Int = 0
@@ -301,6 +308,13 @@ class MainActivity : AppCompatActivity() {
         val savedHome = prefs.getString("home_apps", "") ?: ""
         if (savedHome.isNotEmpty()) {
             homeIds.addAll(savedHome.split(",").filter { it.isNotEmpty() })
+        }
+        iconOverrides.clear()
+        prefs.getAll().forEach { (k, v) ->
+            if (k.startsWith("icon_override_")) {
+                val src = v as? String
+                if (src != null) iconOverrides[k.substringAfter("icon_override_")] = src
+            }
         }
     }
 
@@ -552,6 +566,20 @@ class MainActivity : AppCompatActivity() {
         registerReceiver(packageReceiver, filter)
     }
 
+    private fun resolveIcon(pkg: String): Drawable {
+        val overridden = iconOverrides[pkg]
+        if (overridden != null) {
+            if (iconCache[overridden] == null) {
+                iconCache[overridden] = runCatching {
+                    val i = packageManager.getLaunchIntentForPackage(overridden)
+                    if (i != null) packageManager.getActivityIcon(i) else packageManager.getApplicationIcon(overridden)
+                }.getOrNull() ?: packageManager.defaultActivityIcon
+            }
+            return iconCache[overridden]!!
+        }
+        return iconCache[pkg] ?: packageManager.defaultActivityIcon
+    }
+
     private fun loadApps() {
         if (allApps.isEmpty()) status.text = "Loading apps…"
         Thread {
@@ -567,7 +595,7 @@ class MainActivity : AppCompatActivity() {
                 if (!seen.add(pkg)) continue
                 if (pkg == packageName) continue
                 val label = ai.loadLabel(pm)?.toString()?.ifBlank { pkg } ?: pkg
-                val icon = iconCache[pkg] ?: defaultIcon
+                val icon = resolveIcon(pkg)
                 val pi = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
                 val installTime = pi?.firstInstallTime ?: 0L
                 val updateTime = pi?.lastUpdateTime ?: 0L
@@ -593,10 +621,7 @@ class MainActivity : AppCompatActivity() {
         Thread {
             var changed = false
             for (pkg in missing) {
-                val icon = runCatching {
-                    val i = pm.getLaunchIntentForPackage(pkg)
-                    if (i != null) pm.getActivityIcon(i) else pm.getApplicationIcon(pkg)
-                }.getOrNull() ?: continue
+                val icon = resolveIcon(pkg)
                 iconCache[pkg] = icon
                 val idx = allApps.indexOfFirst { it.id == pkg }
                 if (idx >= 0) {
@@ -651,9 +676,9 @@ class MainActivity : AppCompatActivity() {
     private fun showAppMenu(app: AppEntry) {
         val onHome = homeIds.contains(app.id)
         val items = if (onHome) {
-            arrayOf("App info", "Remove from Home", "Hide", "Uninstall")
+            arrayOf("App info", "Remove from Home", "Hide", "Uninstall", "Change icon")
         } else {
-            arrayOf("App info", "Add to Home", "Hide", "Uninstall")
+            arrayOf("App info", "Add to Home", "Hide", "Uninstall", "Change icon")
         }
         AlertDialog.Builder(this)
             .setTitle(app.name)
@@ -663,13 +688,33 @@ class MainActivity : AppCompatActivity() {
                     1 -> if (onHome) removeFromHome(app) else addToHome(app)
                     2 -> hideApp(app)
                     3 -> uninstallApp(app.id)
+                    4 -> showIconPicker(app)
                 }
             }
             .show()
     }
 
+    private fun showIconPicker(app: AppEntry) {
+        val others = allApps.filter { it.id != app.id }
+        if (others.isEmpty()) {
+            Toast.makeText(this, "No other apps to take an icon from", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Icon from")
+            .setItems(others.map { it.name }.toTypedArray()) { _, which ->
+                val src = others[which]
+                prefs.edit().putString("icon_override_${app.id}", src.id).apply()
+                iconOverrides[app.id] = src.id
+                loadApps()
+                Toast.makeText(this, "Icon set", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun showHomeAppMenu(app: AppEntry) {
-        val items = arrayOf("Open", "App info", "Remove from Home", "Uninstall")
+        val items = arrayOf("Open", "App info", "Remove from Home", "Uninstall", "Change icon")
         AlertDialog.Builder(this)
             .setTitle(app.name)
             .setItems(items) { _, which ->
@@ -678,6 +723,7 @@ class MainActivity : AppCompatActivity() {
                     1 -> openAppInfo(app.id)
                     2 -> removeFromHome(app)
                     3 -> uninstallApp(app.id)
+                    4 -> showIconPicker(app)
                 }
             }
             .show()
@@ -967,6 +1013,26 @@ class AppVH(
             .start()
     }
 
+    /**
+     * Mask any icon into a squircle so every app, whatever corner or adaptive
+     * shape it ships with, ends up with the same rounded outline.
+     */
+    private fun toRoundedIcon(d: Drawable, sizePx: Int): Drawable {
+        if (sizePx <= 0) return d
+        val src = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(src)
+        d.setBounds(0, 0, sizePx, sizePx)
+        d.draw(c)
+        val radius = (sizePx * 0.24f).toInt()
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val c2 = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+        val path = Path().apply { addRoundRect(Rect(0, 0, sizePx, sizePx), radius.toFloat(), radius.toFloat(), Path.Direction.CCW) }
+        c2.draw(path, paint)
+        return BitmapDrawable(itemView.resources, out)
+    }
+
     fun bind(app: AppEntry) {
         item = app
         openLockedUntil = 0L
@@ -975,8 +1041,8 @@ class AppVH(
         itemView.scaleX = 1f
         itemView.scaleY = 1f
         name.text = app.name
-        icon.setImageDrawable(app.icon)
         val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
+        icon.setImageDrawable(toRoundedIcon(app.icon, size))
         val lp = icon.layoutParams
         if (lp.width != size || lp.height != size) {
             lp.width = size
