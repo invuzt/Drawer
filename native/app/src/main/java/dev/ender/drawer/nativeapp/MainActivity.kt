@@ -14,6 +14,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -32,17 +33,22 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Choreographer
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
+import android.util.TypedValue
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -80,11 +86,7 @@ enum class SortMode { RECENT, NAME }
 class MainActivity : AppCompatActivity() {
     private lateinit var appsView: RecyclerView
     private lateinit var search: EditText
-    private lateinit var status: TextView
-    private lateinit var count: TextView
-    private lateinit var homeBtn: TextView
-    private lateinit var sortBtn: TextView
-    private lateinit var menuBtn: TextView
+    private lateinit var homeSearchPill: View
     private lateinit var homeAppsView: RecyclerView
     private lateinit var clockText: TextView
     private lateinit var dateText: TextView
@@ -159,6 +161,14 @@ class MainActivity : AppCompatActivity() {
             updateWiggle(frameTimeNanos)
         }
     }
+
+    // Floating long-press menu over Home (settings panel / icon shortcuts).
+    private var floatingOverlay: FrameLayout? = null
+    private var floatingPanel: LinearLayout? = null
+    private var floatingSpring: FloatSpring? = null
+    private var pillPressSpring: FloatSpring? = null
+    private var homeLongPressPending = false
+    private val homeLongPressRunnable = Runnable { onHomeLongPress() }
     private var lastLaunchedId: String? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
@@ -178,12 +188,11 @@ class MainActivity : AppCompatActivity() {
 
     private val homeAdapter = AppsAdapter(
         onClick = { app, source -> if (!editMode) launchApp(app, source) },
-        onLongClick = { showHomeAppMenu(it) },
+        onLongClick = { },
         iconSizeDp = { iconSizeDp }
     )
 
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        refreshHomeButton()
     }
 
     private val backupCreate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -223,11 +232,7 @@ class MainActivity : AppCompatActivity() {
 
         appsView = findViewById(R.id.apps)
         search = findViewById(R.id.search)
-        status = findViewById(R.id.status)
-        count = findViewById(R.id.count)
-        homeBtn = findViewById(R.id.homeBtn)
-        sortBtn = findViewById(R.id.sortBtn)
-        menuBtn = findViewById(R.id.menuBtn)
+        homeSearchPill = findViewById(R.id.homeSearchPill)
         homeAppsView = findViewById(R.id.homeApps)
         clockText = findViewById(R.id.clockText)
         dateText = findViewById(R.id.dateText)
@@ -273,7 +278,9 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (editMode) {
+                if (floatingOverlay != null) {
+                    dismissFloatingMenu()
+                } else if (editMode) {
                     setEditMode(false)
                 } else if (!isHomePage) {
                     snapDrawerOpen(false)
@@ -301,16 +308,24 @@ class MainActivity : AppCompatActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        homeBtn.setOnClickListener { requestDefaultHome() }
-        sortBtn.setOnClickListener {
-            sortMode = if (sortMode == SortMode.RECENT) SortMode.NAME else SortMode.RECENT
-            prefs.edit().putString("sort_mode", sortMode.name).apply()
-            updateSortLabel()
-            applyFilter()
+        homeSearchPill.setOnClickListener { openDrawerAndSearch() }
+        homeSearchPill.setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pillPressSpring?.cancel()
+                    pillPressSpring = FloatSpring(v.scaleX, 0.96f, 1200f, 0.80f) { s ->
+                        v.scaleX = s; v.scaleY = s
+                    }.also { it.start() }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pillPressSpring?.cancel()
+                    pillPressSpring = FloatSpring(v.scaleX, 1f, 1200f, 0.80f) { s ->
+                        v.scaleX = s; v.scaleY = s
+                    }.also { it.start() }
+                }
+            }
+            false
         }
-        menuBtn.setOnClickListener { showMainMenu() }
-
-        updateSortLabel()
         updateClockWidget()
         val batteryIntent = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (batteryIntent != null) updateBatteryWidget(batteryIntent)
@@ -322,6 +337,9 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         stopSpring()
         stopOverscrollSpring()
+        floatingSpring?.cancel()
+        pillPressSpring?.cancel()
+        widgetHandler.removeCallbacks(homeLongPressRunnable)
         Choreographer.getInstance().removeFrameCallback(wiggleCallback)
         widgetHandler.removeCallbacks(widgetTicker)
         runCatching { unregisterReceiver(batteryReceiver) }
@@ -335,7 +353,6 @@ class MainActivity : AppCompatActivity() {
         // An app was opened from this launcher: the icon it came from takes the
         // app back, so the return reads as the window shrinking into it.
         settleReturnedApp()
-        refreshHomeButton()
         // Keep UI responsive; don't reload all icons on every resume.
         if (allApps.isNotEmpty()) applyFilter()
     }
@@ -406,6 +423,7 @@ class MainActivity : AppCompatActivity() {
     private fun goHomeInstant() {
         // Pressing Home brings this same activity forward; land on Home, not Drawer.
         stopSpring()
+        if (floatingOverlay != null) dismissFloatingMenu(immediate = true)
         if (editMode) setEditMode(false)
         pageOffsetPx = pageHeightPx.toFloat()
         isHomePage = true
@@ -626,6 +644,13 @@ class MainActivity : AppCompatActivity() {
         Choreographer.getInstance().postFrameCallback(overscrollCallback)
     }
 
+    private fun cancelHomeLongPress() {
+        if (homeLongPressPending) {
+            homeLongPressPending = false
+            widgetHandler.removeCallbacks(homeLongPressRunnable)
+        }
+    }
+
     private fun snapDrawerOpen(open: Boolean, initialVelocityPxPerSec: Float = 0f) {
         stopSpring()
         springTargetPx = if (open) 0f else pageHeightPx.toFloat()
@@ -657,11 +682,22 @@ class MainActivity : AppCompatActivity() {
                 draggingDownForNotifications = false
                 childCancelled = false
                 canCloseDrawer = startOffsetPx < pageHeightPx * 0.5f && !appsView.canScrollVertically(-1)
+                cancelHomeLongPress()
+                if (isHomePage && pageOffsetPx > pageHeightPx * 0.5f) {
+                    homeLongPressPending = true
+                    widgetHandler.postDelayed(homeLongPressRunnable, 450L)
+                }
             }
             MotionEvent.ACTION_MOVE -> {
                 velocityTracker?.addMovement(ev)
                 val dx = ev.x - downX
                 val dy = ev.y - downY
+                if (homeLongPressPending && (abs(dx) > touchSlopPx * 2 || abs(dy) > touchSlopPx * 2)) {
+                    cancelHomeLongPress()
+                }
+                if (floatingOverlay != null && (abs(dx) > touchSlopPx * 2 || abs(dy) > touchSlopPx * 2)) {
+                    dismissFloatingMenu(immediate = true)
+                }
                 if (!draggingPage && !draggingDownForNotifications &&
                     abs(dy) > touchSlopPx && abs(dy) > abs(dx) * 1.4f
                 ) {
@@ -688,6 +724,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                cancelHomeLongPress()
                 velocityTracker?.computeCurrentVelocity(1000)
                 val vy = velocityTracker?.yVelocity ?: 0f
                 if (draggingPage) {
@@ -834,10 +871,6 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putStringSet("hidden", hidden.toSet()).apply()
     }
 
-    private fun updateSortLabel() {
-        sortBtn.text = if (sortMode == SortMode.RECENT) "Sort: Recent" else "Sort: A-Z"
-    }
-
     private val iconCache = HashMap<String, Drawable>()
 
     private val packageReceiver = object : BroadcastReceiver() {
@@ -886,7 +919,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadApps() {
-        if (allApps.isEmpty()) status.text = "Loading apps…"
         Thread {
             val pm = packageManager
             val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -910,7 +942,6 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 allApps.clear()
                 allApps.addAll(list)
-                status.text = ""
                 applyFilter()
                 refreshHome()
                 appsView.scheduleLayoutAnimation()
@@ -958,7 +989,6 @@ class MainActivity : AppCompatActivity() {
             }
         )
         appAdapter.submit(filtered)
-        count.text = "${filtered.size} apps"
     }
 
     private fun launchApp(app: AppEntry, source: View? = null) {
@@ -1020,20 +1050,234 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showHomeAppMenu(app: AppEntry) {
-        val items = arrayOf("Open", "App info", "Remove from Home", "Uninstall", "Change icon")
-        AlertDialog.Builder(this)
-            .setTitle(app.name)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> launchApp(app)
-                    1 -> openAppInfo(app.id)
-                    2 -> removeFromHome(app)
-                    3 -> uninstallApp(app.id)
-                    4 -> showIconPicker(app)
+    private fun resolveThemeColor(attr: Int): Int {
+        val tv = TypedValue()
+        theme.resolveAttribute(attr, tv, true)
+        return tv.data
+    }
+
+    private fun toggleSort() {
+        sortMode = if (sortMode == SortMode.RECENT) SortMode.NAME else SortMode.RECENT
+        prefs.edit().putString("sort_mode", sortMode.name).apply()
+        applyFilter()
+    }
+
+    private fun openDrawerAndSearch() {
+        snapDrawerOpen(true)
+        drawerPageView.postDelayed({
+            search.requestFocus()
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(search, InputMethodManager.SHOW_IMPLICIT)
+        }, 380L)
+    }
+
+    private fun onHomeLongPress() {
+        homeLongPressPending = false
+        if (!isHomePage || floatingOverlay != null) return
+        val x = downX
+        val y = downY
+        val pillRect = Rect()
+        if (homeSearchPill.getGlobalVisibleRect(pillRect) && pillRect.contains(x.toInt(), y.toInt())) {
+            return
+        }
+        for (i in 0 until homeAppsView.childCount) {
+            val child = homeAppsView.getChildAt(i)
+            val rect = Rect()
+            if (child.getGlobalVisibleRect(rect) && rect.contains(x.toInt(), y.toInt())) {
+                val holder = homeAppsView.getChildViewHolder(child) as? AppVH
+                val app = allApps.firstOrNull { it.id == holder?.appId }
+                if (app != null) {
+                    showFloatingMenu(rect.centerX().toFloat(), rect.bottom.toFloat(), app.name, homeIconItems(app))
+                    return
                 }
             }
-            .show()
+        }
+        showFloatingMenu(x, y, "Settings", homeSettingsItems())
+    }
+
+    private fun homeIconItems(app: AppEntry): List<Pair<String, () -> Unit>> {
+        val iconView = findTile(homeAppsView, app.id)?.findViewById<View>(R.id.icon)
+        return listOf(
+            "Open" to { launchApp(app, iconView) },
+            "App info" to { openAppInfo(app.id) },
+            "Remove from Home" to { removeFromHome(app) },
+            "Change icon" to { showIconPicker(app) },
+            "Uninstall" to { uninstallApp(app.id) },
+        )
+    }
+
+    private fun homeSettingsItems(): List<Pair<String, () -> Unit>> {
+        val hiddenLabel = if (hidden.isNotEmpty()) "Hidden apps (${hidden.size})" else "Hidden apps"
+        return listOf(
+            (if (isDefaultHome()) "Home app \u2713" else "Set as Home") to { requestDefaultHome() },
+            (if (sortMode == SortMode.RECENT) "Sort: Recent" else "Sort: A-Z") to { toggleSort() },
+            "Icon size" to { showIconSizeDialog() },
+            (if (editMode) "Done editing" else "Edit mode") to { setEditMode(!editMode) },
+            hiddenLabel to { showHiddenApps() },
+            "Refresh apps" to { loadApps() },
+            "Backup apps" to { createBackup() },
+            "Restore apps" to { restoreBackup() },
+        )
+    }
+
+    /**
+     * One UI-style floating panel: a 24dp-radius rounded card (~54% of the
+     * screen wide, safe 18dp margins) with an 88%-opaque surface fill and a
+     * 1dp hairline border, anchored 10dp from the touch/icon with auto-flip.
+     * It pops in from the anchor point (scale 0.82 -> 1.00, alpha 0 -> 1) on a
+     * damped spring (zeta 0.82) while the home page shrinks to 0.93 behind it.
+     */
+    private fun showFloatingMenu(
+        anchorX: Float,
+        anchorY: Float,
+        title: String?,
+        items: List<Pair<String, () -> Unit>>,
+    ) {
+        if (floatingOverlay != null) dismissFloatingMenu(immediate = true)
+        val root = findViewById<FrameLayout>(R.id.rootFrame)
+        val density = resources.displayMetrics.density
+        val dp = { v: Float -> (v * density).toInt() }
+
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(30, 0, 0, 0))
+            isClickable = true
+            setOnClickListener { dismissFloatingMenu() }
+        }
+
+        val surface = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(24f).toFloat()
+                setColor(Color.argb(224, Color.red(surface), Color.green(surface), Color.blue(surface)))
+                setStroke(dp(1f), Color.argb(38, 128, 128, 128))
+            }
+            setPadding(dp(18f), dp(12f), dp(18f), dp(12f))
+        }
+        if (title != null) {
+            val titleView = TextView(this).apply {
+                text = title
+                textSize = 13f
+                setTextColor(resolveThemeColor(com.google.android.material.R.attr.colorOnSurfaceVariant))
+                setPadding(dp(4f), 0, 0, dp(6f))
+            }
+            panel.addView(titleView)
+        }
+        val rowTextColor = resolveThemeColor(com.google.android.material.R.attr.colorOnSurface)
+        items.forEachIndexed { index, (label, action) ->
+            if (index > 0) {
+                val divider = View(this).apply { setBackgroundColor(Color.argb(26, 128, 128, 128)) }
+                val dlp = LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(1f),
+                )
+                dlp.leftMargin = dp(4f)
+                dlp.rightMargin = dp(4f)
+                divider.layoutParams = dlp
+                panel.addView(divider)
+            }
+            val row = TextView(this).apply {
+                text = label
+                textSize = 15f
+                setTextColor(rowTextColor)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4f), 0, 0, 0)
+                setOnClickListener {
+                    dismissFloatingMenu()
+                    action()
+                }
+            }
+            row.layoutParams = LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(46f),
+            )
+            panel.addView(row)
+        }
+
+        val screenW = if (root.width > 0) root.width else resources.displayMetrics.widthPixels
+        val screenH = if (root.height > 0) root.height else resources.displayMetrics.heightPixels
+        val panelWidth = (screenW * 0.54f).toInt()
+        panel.measure(
+            View.MeasureSpec.makeMeasureSpec(panelWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val panelHeight = panel.measuredHeight
+        val margin = dp(18f)
+        val offset = dp(10f)
+        val left = (anchorX - panelWidth / 2f)
+            .coerceIn(margin.toFloat(), maxOf(margin.toFloat(), screenW - panelWidth - margin))
+        var flipped = false
+        var top = anchorY + offset
+        if (top + panelHeight > screenH - margin) {
+            flipped = true
+            top = anchorY - panelHeight - offset
+        }
+        top = top.coerceIn(margin.toFloat(), maxOf(margin.toFloat(), screenH - panelHeight - margin))
+
+        val lp = FrameLayout.LayoutParams(panelWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.leftMargin = left.toInt()
+        lp.topMargin = top.toInt()
+        overlay.addView(panel, lp)
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        floatingOverlay = overlay
+        floatingPanel = panel
+
+        // Spring originates at the touch/icon anchor nearest the panel edge.
+        panel.pivotX = (anchorX - left).coerceIn(0f, panelWidth.toFloat())
+        panel.pivotY = if (flipped) panelHeight.toFloat() else 0f
+        panel.scaleX = 0.82f
+        panel.scaleY = 0.82f
+        panel.alpha = 0f
+        val spring = FloatSpring(panel.scaleX, 1f, 1000f, 0.82f) { v ->
+            panel.scaleX = v
+            panel.scaleY = v
+            val pr = ((v - 0.82f) / 0.18f).coerceIn(0f, 1f)
+            panel.alpha = pr
+            val hs = 1f - 0.07f * pr
+            homePageView.scaleX = hs
+            homePageView.scaleY = hs
+        }
+        floatingSpring = spring
+        spring.start()
+    }
+
+    private fun dismissFloatingMenu(immediate: Boolean = false) {
+        val overlay = floatingOverlay ?: return
+        floatingSpring?.cancel()
+        floatingSpring = null
+        overlay.setOnClickListener(null)
+        val panel = floatingPanel
+
+        fun finish() {
+            (overlay.parent as? android.view.ViewGroup)?.removeView(overlay)
+            if (floatingOverlay === overlay) {
+                floatingOverlay = null
+                floatingPanel = null
+            }
+            applyPageOffset()
+        }
+
+        if (immediate || panel == null) {
+            finish()
+            return
+        }
+        val spring = FloatSpring(panel.scaleX, 0.82f, 1000f, 0.82f) { v ->
+            panel.scaleX = v
+            panel.scaleY = v
+            val pr = ((v - 0.82f) / 0.18f).coerceIn(0f, 1f)
+            panel.alpha = pr
+            val hs = 1f - 0.07f * pr
+            homePageView.scaleX = hs
+            homePageView.scaleY = hs
+        }
+        spring.onSettled = { finish() }
+        floatingSpring = spring
+        spring.start()
     }
 
     private fun openAppInfo(pkg: String) {
@@ -1052,29 +1296,6 @@ class MainActivity : AppCompatActivity() {
     private fun uninstallApp(pkg: String) {
         val i = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
         startActivity(i)
-    }
-
-    private fun showMainMenu() {
-        val hiddenCount = hidden.size
-        val items = arrayOf(
-            if (hiddenCount > 0) "Hidden apps ($hiddenCount)" else "Hidden apps",
-            "Icon size",
-            if (editMode) "Done editing" else "Edit mode",
-            "Refresh apps",
-            "Settings"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Drawer")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showHiddenApps()
-                    1 -> showIconSizeDialog()
-                    2 -> setEditMode(!editMode)
-                    3 -> loadApps()
-                    4 -> showSettings()
-                }
-            }
-            .show()
     }
 
     private fun showIconSizeDialog() {
@@ -1117,31 +1338,6 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
             .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun showSettings() {
-        val msg = buildString {
-            append("Home: ")
-            append(if (isDefaultHome()) "Drawer Native is the default Home app" else "Not the default Home app")
-            append("\n\n")
-            append("Sort: ")
-            append(if (sortMode == SortMode.RECENT) "Recent (local open order, then install/update time)" else "A-Z")
-            append("\n\n")
-            append("Icon size: ")
-            append(iconSizeDp)
-            append("dp")
-            append("\n\n")
-            append("Usage access: not used. Order is stored locally on this device.")
-            append("\n\n")
-            append("Backup stores which apps sit on Home and which are hidden. Restore puts the saved layout back.")
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Settings")
-            .setMessage(msg)
-            .setPositiveButton("Backup apps") { _, _ -> createBackup() }
-            .setNegativeButton("Restore apps") { _, _ -> restoreBackup() }
-            .setNeutralButton("Close", null)
             .show()
     }
 
@@ -1205,16 +1401,6 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val resolved = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
         return resolved?.activityInfo?.packageName == packageName
-    }
-
-    private fun refreshHomeButton() {
-        val home = isDefaultHome()
-        homeBtn.text = if (home) "Home app ✓" else "Set as Home"
-        homeBtn.setBackgroundResource(if (home) R.drawable.chip_bg_selected else R.drawable.chip_bg)
-        val attr = if (home) com.google.android.material.R.attr.colorOnPrimaryContainer else com.google.android.material.R.attr.colorOnSecondaryContainer
-        val tv = android.util.TypedValue()
-        theme.resolveAttribute(attr, tv, true)
-        homeBtn.setTextColor(tv.data)
     }
 
     private fun requestDefaultHome() {
@@ -1436,5 +1622,76 @@ class AppVH(
             lp.height = size
             icon.layoutParams = lp
         }
+    }
+}
+
+/**
+ * Minimal damped-spring scalar animator: F = -k*x - c*v integrated per frame
+ * with semi-implicit Euler at <= 1/240 s substeps. Used for the floating
+ * menu pop/dismiss and the search-pill press shrink.
+ */
+private class FloatSpring(
+    initialValue: Float,
+    private val targetValue: Float,
+    private val stiffness: Float,
+    dampingRatio: Float,
+    initialVelocity: Float = 0f,
+    private val onUpdate: (Float) -> Unit,
+) {
+    var value: Float = initialValue
+        private set
+    private var velocity: Float = initialVelocity
+    private val damping: Float = 2f * dampingRatio * sqrt(stiffness)
+    private var running = false
+    private var lastFrameNs = 0L
+    var onSettled: (() -> Unit)? = null
+
+    private val callback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            step(frameTimeNanos)
+        }
+    }
+
+    fun start() {
+        cancel()
+        if (abs(value - targetValue) < 0.0005f && abs(velocity) < 1f) {
+            value = targetValue
+            onUpdate(value)
+            onSettled?.invoke()
+            return
+        }
+        running = true
+        lastFrameNs = 0L
+        Choreographer.getInstance().postFrameCallback(callback)
+    }
+
+    fun cancel() {
+        running = false
+        Choreographer.getInstance().removeFrameCallback(callback)
+        lastFrameNs = 0L
+    }
+
+    private fun step(frameTimeNanos: Long) {
+        if (!running) return
+        if (lastFrameNs == 0L) lastFrameNs = frameTimeNanos
+        var remaining = ((frameTimeNanos - lastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+        lastFrameNs = frameTimeNanos
+        while (remaining > 0f) {
+            val dt = remaining.coerceAtMost(1f / 240f)
+            val accel = -stiffness * (value - targetValue) - damping * velocity
+            velocity += accel * dt
+            value += velocity * dt
+            remaining -= dt
+        }
+        if (abs(value - targetValue) < 0.0005f && abs(velocity) < 1f) {
+            running = false
+            value = targetValue
+            velocity = 0f
+            onUpdate(value)
+            onSettled?.invoke()
+            return
+        }
+        onUpdate(value)
+        Choreographer.getInstance().postFrameCallback(callback)
     }
 }
