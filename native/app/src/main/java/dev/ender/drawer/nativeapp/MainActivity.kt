@@ -806,8 +806,22 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Backup is not valid", Toast.LENGTH_SHORT).show()
             return
         }
-        val hiddenNow = (jo.optJSONArray("hidden")?.toList() ?: emptyList<Any>()).filterIsInstance<String>().toMutableSet()
-        val homeNow = (jo.optJSONArray("homeIds")?.toList() ?: emptyList<Any>()).filterIsInstance<String>().toMutableList()
+        val hiddenNow = mutableSetOf<String>()
+        val hiddenArr = jo.optJSONArray("hidden")
+        if (hiddenArr != null) {
+            for (i in 0 until hiddenArr.length()) {
+                val v = hiddenArr.optString(i)
+                if (v.isNotEmpty()) hiddenNow.add(v)
+            }
+        }
+        val homeNow = mutableListOf<String>()
+        val homeArr = jo.optJSONArray("homeIds")
+        if (homeArr != null) {
+            for (i in 0 until homeArr.length()) {
+                val v = homeArr.optString(i)
+                if (v.isNotEmpty()) homeNow.add(v)
+            }
+        }
         hidden.clear()
         hidden.addAll(hiddenNow)
         homeIds.clear()
