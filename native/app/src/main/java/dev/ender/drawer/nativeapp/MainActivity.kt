@@ -34,6 +34,7 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.color.DynamicColors
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.text.DateFormat
@@ -141,13 +142,20 @@ class MainActivity : AppCompatActivity() {
         homeAppsView.adapter = homeAdapter
         homeAppsView.itemAnimator = null
 
-        // Keep bottom controls/grid clear of navigation buttons/gesture bar.
+        // Keep bottom controls/grid above the navigation bar, and lift the whole
+        // bottom panel above the keyboard when it opens (targetSdk 35 is edge-to-edge,
+        // so adjustResize no longer shrinks the window).
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         val rootFrame = findViewById<View>(R.id.rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, bars.bottom)
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // The keyboard reaches further up than the navigation bar; take whichever
+            // is larger so the bottom panel floats just above the keyboard.
+            v.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
             insets
         }
+        ViewCompat.requestApplyInsets(rootFrame)
 
         pageHeightPx = resources.displayMetrics.heightPixels
         pageOffsetPx = pageHeightPx.toFloat()
