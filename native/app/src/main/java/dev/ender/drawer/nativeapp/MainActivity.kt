@@ -1787,7 +1787,10 @@ class AppVH(
     }
 
     private fun neutralTileColor(): Int {
-        val surface = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
+        // AppVH is outside the Activity, so resolve the theme color directly.
+        val tv = TypedValue()
+        itemView.context.theme.resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)
+        val surface = tv.data
         val luminance = (0.299 * Color.red(surface) + 0.587 * Color.green(surface) + 0.114 * Color.blue(surface)) / 255.0
         return if (luminance < 0.5) Color.rgb(0x1E, 0x20, 0x24) else Color.rgb(0xF5, 0xF6, 0xF8)
     }
