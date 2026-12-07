@@ -1,6 +1,7 @@
 package dev.ender.drawer.nativeapp
 
 import android.animation.ValueAnimator
+import android.app.ActivityOptions
 import android.app.AlarmManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
@@ -84,6 +85,7 @@ class MainActivity : AppCompatActivity() {
     private var pageOffsetPx: Float = 0f
     private var isHomePage: Boolean = true
     private var pageAnimator: ValueAnimator? = null
+    private var lastLaunchedId: String? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
     private var startOffsetPx: Float = 0f
@@ -95,13 +97,13 @@ class MainActivity : AppCompatActivity() {
     private var velocityTracker: VelocityTracker? = null
 
     private val appAdapter = AppsAdapter(
-        onClick = { launchApp(it) },
+        onClick = { app, source -> launchApp(app, source) },
         onLongClick = { showAppMenu(it) },
         iconSizeDp = { iconSizeDp }
     )
 
     private val homeAdapter = AppsAdapter(
-        onClick = { launchApp(it) },
+        onClick = { app, source -> launchApp(app, source) },
         onLongClick = { showHomeAppMenu(it) },
         iconSizeDp = { iconSizeDp }
     )
@@ -217,10 +219,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateClockWidget()
-        // A tile may still be mid-pulse when its app was opened; put every tile
-        // back to rest when this screen is shown again.
-        resetTileScales(appsView)
-        resetTileScales(homeAppsView)
+        // An app was opened from this launcher: the icon it came from takes the
+        // app back, so the return reads as the window shrinking into it.
+        settleReturnedApp()
         refreshHomeButton()
         // Keep UI responsive; don't reload all icons on every resume.
         if (allApps.isNotEmpty()) applyFilter()
@@ -414,13 +415,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resetTileScales(view: RecyclerView) {
+    private fun settleReturnedApp() {
+        val pkg = lastLaunchedId ?: return
+        lastLaunchedId = null
+        // Settle whichever copy of the icon is on screen.
+        val tile = if (isHomePage) {
+            findTile(homeAppsView, pkg) ?: findTile(appsView, pkg)
+        } else {
+            findTile(appsView, pkg) ?: findTile(homeAppsView, pkg)
+        } ?: return
+        tile.animate().cancel()
+        tile.scaleX = 1.22f
+        tile.scaleY = 1.22f
+        tile.animate().scaleX(1f).scaleY(1f).setDuration(220L)
+            .setInterpolator(android.view.animation.OvershootInterpolator(1.4f))
+            .start()
+    }
+
+    private fun findTile(view: RecyclerView, pkg: String): View? {
         for (i in 0 until view.childCount) {
             val child = view.getChildAt(i)
-            child.animate().cancel()
-            child.scaleX = 1f
-            child.scaleY = 1f
+            val holder = view.getChildViewHolder(child)
+            if (holder is AppVH && holder.appId == pkg) return child
         }
+        return null
     }
 
     private fun refreshHome() {
@@ -554,13 +572,21 @@ class MainActivity : AppCompatActivity() {
         count.text = "${filtered.size} apps"
     }
 
-    private fun launchApp(app: AppEntry) {
+    private fun launchApp(app: AppEntry, source: View? = null) {
         val intent = packageManager.getLaunchIntentForPackage(app.id) ?: return
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val now = System.currentTimeMillis()
         app.lastOpened = now
         prefs.edit().putLong("last_opened_${app.id}", now).apply()
-        startActivity(intent)
+        lastLaunchedId = app.id
+        // Zoom the opened app out of the icon that was tapped. The system owns
+        // the return animation, so the icon is settled again in onResume.
+        val options = source?.let { view ->
+            runCatching {
+                ActivityOptions.makeScaleUpAnimation(view, 0, 0, view.width, view.height).toBundle()
+            }.getOrNull()
+        }
+        if (options != null) startActivity(intent, options) else startActivity(intent)
     }
 
     private fun showAppMenu(app: AppEntry) {
@@ -741,7 +767,7 @@ class MainActivity : AppCompatActivity() {
 }
 
 class AppsAdapter(
-    private val onClick: (AppEntry) -> Unit,
+    private val onClick: (AppEntry, View) -> Unit,
     private val onLongClick: (AppEntry) -> Unit,
     private val iconSizeDp: () -> Int,
 ) : RecyclerView.Adapter<AppVH>() {
@@ -763,22 +789,25 @@ class AppsAdapter(
 
 class AppVH(
     v: View,
-    private val onClick: (AppEntry) -> Unit,
+    private val onClick: (AppEntry, View) -> Unit,
     private val onLongClick: (AppEntry) -> Unit,
     private val iconSizeDp: () -> Int,
 ) : RecyclerView.ViewHolder(v) {
     private val icon: ImageView = v.findViewById(R.id.icon)
     private val name: TextView = v.findViewById(R.id.name)
     private var item: AppEntry? = null
+    val appId: String?
+        get() = item?.id
     // A tap starts an app; until this instant a second tap is ignored so an
     // opening animation cannot be interrupted by an accidental double tap.
     private var openLockedUntil = 0L
+    private var longPressed = false
     private val isOpenLocked: Boolean
         get() = SystemClock.uptimeMillis() < openLockedUntil
 
     init {
-        v.setOnClickListener { item?.let { app -> animateOpen { onClick(app) } } }
-        v.setOnLongClickListener { item?.let(onLongClick); true }
+        v.setOnClickListener { item?.let { app -> animateOpen { onClick(app, icon) } } }
+        v.setOnLongClickListener { longPressed = true; item?.let(onLongClick); true }
         // Press-in feedback: the tile dips a little under the finger, like the
         // icon is being held back before it springs open.
         v.setOnTouchListener { view, event ->
@@ -790,10 +819,14 @@ class AppVH(
                         .start()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (!isOpenLocked) {
-                    view.animate().cancel()
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(170L)
-                        .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
-                        .start()
+                    val wasLongPress = longPressed
+                    longPressed = false
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL || wasLongPress) {
+                        view.animate().cancel()
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(170L)
+                            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+                            .start()
+                    }
                 }
             }
             false
@@ -801,33 +834,25 @@ class AppVH(
     }
 
     /**
-     * Anticipate + pulse: the icon pulls back first, then pops past its resting
-     * size on the way into the opened app, so the launch reads as one motion.
+     * Anticipate, then zoom: the tile pulls back a touch so the launch has a
+     * wind-up, and the opened app is scaled up out of this icon by the system
+     * (see launchApp), which takes over from there.
      */
     private fun animateOpen(action: () -> Unit) {
         if (isOpenLocked) return
         openLockedUntil = SystemClock.uptimeMillis() + 400L
         val v = itemView
         v.animate().cancel()
-        v.animate().scaleX(0.84f).scaleY(0.84f).setDuration(90L)
+        v.animate().scaleX(0.86f).scaleY(0.86f).setDuration(90L)
             .setInterpolator(PathInterpolator(0.3f, 0f, 1f, 1f))
-            .withEndAction {
-                action()
-                v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(140L)
-                    .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
-                    .withEndAction {
-                        v.animate().scaleX(1f).scaleY(1f).setDuration(120L)
-                            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
-                            .start()
-                    }
-                    .start()
-            }
+            .withEndAction { action() }
             .start()
     }
 
     fun bind(app: AppEntry) {
         item = app
         openLockedUntil = 0L
+        longPressed = false
         itemView.animate().cancel()
         itemView.scaleX = 1f
         itemView.scaleY = 1f
