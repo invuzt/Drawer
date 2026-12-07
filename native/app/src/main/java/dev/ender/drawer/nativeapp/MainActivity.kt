@@ -1597,7 +1597,7 @@ class MainActivity : AppCompatActivity() {
                     settingPx
                 }
                 val size = minOf(settingPx, cellFitPx.coerceAtLeast((24f * density).toInt()))
-                icon.setImageDrawable(normalizeIcon(app.icon, size))
+                icon.setImageDrawable(normalizeIcon(app.icon, size, this))
                 val lp = icon.layoutParams
                 lp.width = size
                 lp.height = size
@@ -2207,201 +2207,6 @@ class AppVH(
             .start()
     }
 
-    /**
-     * Samsung One UI-style icon normalizer. The container is a true 1:1
-     * superellipse squircle (|x/a|^n + |y/b|^n = 1, n = 4.4), held upright.
-     * Adaptive icons keep their own background layer filling the squircle and
-     * their foreground layer scaled 1.12x inside it, clipped by the squircle.
-     * Legacy icons are measured by their alpha bounding box (alpha > 15) and
-     * scaled so the real content fills the central 68% safe zone over an
-     * adaptive neutral background sampled from the icon's edges (falling back
-     * to #F5F6F8 / #1E2024 by theme), so every icon ends up the same optical
-     * size. A soft 8% shadow and a 6% inner edge stroke finish the tile.
-     */
-    private fun normalizeIcon(d: Drawable, sizePx: Int): Drawable {
-        if (sizePx <= 0) return d
-        val src = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        d.setBounds(0, 0, sizePx, sizePx)
-        d.draw(Canvas(src))
-
-        val squircle = superellipsePath(sizePx)
-        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val c2 = Canvas(out)
-
-        // Soft edge shadow (8% black, blurred), peeking below the tile.
-        c2.save()
-        c2.translate(0f, sizePx * 0.03f)
-        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(20, 0, 0, 0)
-            maskFilter = BlurMaskFilter(sizePx * 0.035f, BlurMaskFilter.Blur.NORMAL)
-        }
-        c2.drawPath(squircle, shadow)
-        c2.restore()
-
-        c2.save()
-        c2.clipPath(squircle)
-        if (d is AdaptiveIconDrawable) {
-            val bgDrawable = d.background
-            if (bgDrawable != null) {
-                bgDrawable.setBounds(0, 0, sizePx, sizePx)
-                bgDrawable.draw(c2)
-            } else {
-                drawNormalizerBackground(c2, src, sizePx)
-            }
-            val fgDrawable = d.foreground
-            if (fgDrawable != null) {
-                val fgSize = (sizePx * 1.12f).toInt()
-                val fgOffset = (sizePx - fgSize) / 2
-                fgDrawable.setBounds(fgOffset, fgOffset, fgOffset + fgSize, fgOffset + fgSize)
-                fgDrawable.draw(c2)
-            }
-        } else {
-            drawNormalizerBackground(c2, src, sizePx)
-            val bounds = alphaBounds(src)
-            if (bounds != null) {
-                val contentW = bounds[2] - bounds[0]
-                val contentH = bounds[3] - bounds[1]
-                if (contentW > 0 && contentH > 0) {
-                    val scale = minOf(
-                        0.68f * sizePx / contentW,
-                        0.68f * sizePx / contentH,
-                    )
-                    val destW = contentW * scale
-                    val destH = contentH * scale
-                    val left = (sizePx - destW) / 2f
-                    val top = (sizePx - destH) / 2f
-                    val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                    c2.drawBitmap(
-                        src,
-                        Rect(bounds[0], bounds[1], bounds[2], bounds[3]),
-                        RectF(left, top, left + destW, top + destH),
-                        artPaint,
-                    )
-                }
-            }
-        }
-
-        // Faint top highlight for a gentle, clean depth.
-        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, 0f, sizePx * 0.45f,
-                Color.argb(38, 255, 255, 255), Color.argb(0, 255, 255, 255),
-                Shader.TileMode.CLAMP,
-            )
-        }
-        c2.drawRect(0f, 0f, sizePx.toFloat(), sizePx * 0.45f, hiPaint)
-
-        // Inner hairline edge (6% black) so light tiles separate from the page.
-        val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = maxOf(1f, sizePx * 0.006f)
-            color = Color.argb(16, 0, 0, 0)
-        }
-        c2.drawPath(squircle, edgePaint)
-        c2.restore()
-
-        return BitmapDrawable(itemView.resources, out)
-    }
-
-    private fun superellipsePath(sizePx: Int): Path {
-        val path = Path()
-        val center = sizePx / 2f
-        val power = 2f / 4.4f
-        val steps = 72
-        for (i in 0..steps) {
-            val theta = (2f * PI.toFloat() * i / steps)
-            val ct = cos(theta)
-            val st = kotlin.math.sin(theta)
-            val x = center + center * (if (ct >= 0f) 1f else -1f) * abs(ct).pow(power)
-            val y = center + center * (if (st >= 0f) 1f else -1f) * abs(st).pow(power)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        path.close()
-        return path
-    }
-
-    /** [left, top, right, bottomExcl] of pixels with alpha > 15, or null. */
-    private fun alphaBounds(src: Bitmap): IntArray? {
-        val w = src.width
-        val h = src.height
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-        var minX = w
-        var minY = h
-        var maxX = -1
-        var maxY = -1
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                if (Color.alpha(pixels[row + x]) > 15) {
-                    if (x < minX) minX = x
-                    if (x > maxX) maxX = x
-                    if (y < minY) minY = y
-                    if (y > maxY) maxY = y
-                }
-            }
-        }
-        return if (maxX < 0) null else intArrayOf(minX, minY, maxX + 1, maxY + 1)
-    }
-
-    private fun drawNormalizerBackground(c: Canvas, src: Bitmap, sizePx: Int) {
-        val dominant = dominantEdgeColor(src)
-        val base = dominant ?: neutralTileColor()
-        val lift = if (dominant != null) 0.38f else 0.12f
-        val light = Color.rgb(
-            (Color.red(base) + (255 - Color.red(base)) * lift).toInt(),
-            (Color.green(base) + (255 - Color.green(base)) * lift).toInt(),
-            (Color.blue(base) + (255 - Color.blue(base)) * lift).toInt(),
-        )
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(0f, 0f, 0f, sizePx.toFloat(), light, base, Shader.TileMode.CLAMP)
-        }
-        c.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), paint)
-    }
-
-    private fun dominantEdgeColor(src: Bitmap): Int? {
-        val w = src.width
-        val h = src.height
-        if (w <= 0 || h <= 0) return null
-        val inset = (minOf(w, h) * 0.02f).toInt().coerceIn(0, minOf(w, h) / 2 - 1)
-        val step = maxOf(1, minOf(w, h) / 24)
-        var rSum = 0
-        var gSum = 0
-        var bSum = 0
-        var count = 0
-        fun sample(x: Int, y: Int) {
-            val px = src.getPixel(x, y)
-            if (Color.alpha(px) > 128) {
-                rSum += Color.red(px)
-                gSum += Color.green(px)
-                bSum += Color.blue(px)
-                count++
-            }
-        }
-        var x = inset
-        while (x < w - inset) {
-            sample(x, inset)
-            sample(x, h - 1 - inset)
-            x += step
-        }
-        var y = inset
-        while (y < h - inset) {
-            sample(inset, y)
-            sample(w - 1 - inset, y)
-            y += step
-        }
-        return if (count == 0) null else Color.rgb(rSum / count, gSum / count, bSum / count)
-    }
-
-    private fun neutralTileColor(): Int {
-        // AppVH is outside the Activity, so resolve the theme color directly.
-        val tv = TypedValue()
-        itemView.context.theme.resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)
-        val surface = tv.data
-        val luminance = (0.299 * Color.red(surface) + 0.587 * Color.green(surface) + 0.114 * Color.blue(surface)) / 255.0
-        return if (luminance < 0.5) Color.rgb(0x1E, 0x20, 0x24) else Color.rgb(0xF5, 0xF6, 0xF8)
-    }
-
     fun bind(app: AppEntry) {
         item = app
         wigglePhase = ((app.id.hashCode() and 0xFFFF).toFloat() / 65535f) * (2f * PI.toFloat())
@@ -2414,7 +2219,7 @@ class AppVH(
         itemView.translationY = 0f
         name.text = app.name
         val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
-        icon.setImageDrawable(normalizeIcon(app.icon, size))
+        icon.setImageDrawable(normalizeIcon(app.icon, size, itemView.context))
         val lp = icon.layoutParams
         if (lp.width != size || lp.height != size) {
             lp.width = size
@@ -2571,4 +2376,199 @@ private class GridIndicatorView(context: Context) : View(context) {
             }
         }
     }
+}
+
+/**
+ * Samsung One UI-style icon normalizer. The container is a true 1:1
+ * superellipse squircle (|x/a|^n + |y/b|^n = 1, n = 4.4), held upright.
+ * Adaptive icons keep their own background layer filling the squircle and
+ * their foreground layer scaled 1.12x inside it, clipped by the squircle.
+ * Legacy icons are measured by their alpha bounding box (alpha > 15) and
+ * scaled so the real content fills the central 68% safe zone over an
+ * adaptive neutral background sampled from the icon's edges (falling back
+ * to #F5F6F8 / #1E2024 by theme), so every icon ends up the same optical
+ * size. A soft 8% shadow and a 6% inner edge stroke finish the tile.
+ */
+private fun normalizeIcon(d: Drawable, sizePx: Int, context: Context): Drawable {
+    if (sizePx <= 0) return d
+    val src = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    d.setBounds(0, 0, sizePx, sizePx)
+    d.draw(Canvas(src))
+
+    val squircle = superellipsePath(sizePx)
+    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val c2 = Canvas(out)
+
+    // Soft edge shadow (8% black, blurred), peeking below the tile.
+    c2.save()
+    c2.translate(0f, sizePx * 0.03f)
+    val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(20, 0, 0, 0)
+        maskFilter = BlurMaskFilter(sizePx * 0.035f, BlurMaskFilter.Blur.NORMAL)
+    }
+    c2.drawPath(squircle, shadow)
+    c2.restore()
+
+    c2.save()
+    c2.clipPath(squircle)
+    if (d is AdaptiveIconDrawable) {
+        val bgDrawable = d.background
+        if (bgDrawable != null) {
+            bgDrawable.setBounds(0, 0, sizePx, sizePx)
+            bgDrawable.draw(c2)
+        } else {
+            drawNormalizerBackground(c2, src, sizePx, context)
+        }
+        val fgDrawable = d.foreground
+        if (fgDrawable != null) {
+            val fgSize = (sizePx * 1.12f).toInt()
+            val fgOffset = (sizePx - fgSize) / 2
+            fgDrawable.setBounds(fgOffset, fgOffset, fgOffset + fgSize, fgOffset + fgSize)
+            fgDrawable.draw(c2)
+        }
+    } else {
+        drawNormalizerBackground(c2, src, sizePx, context)
+        val bounds = alphaBounds(src)
+        if (bounds != null) {
+            val contentW = bounds[2] - bounds[0]
+            val contentH = bounds[3] - bounds[1]
+            if (contentW > 0 && contentH > 0) {
+                val scale = minOf(
+                    0.68f * sizePx / contentW,
+                    0.68f * sizePx / contentH,
+                )
+                val destW = contentW * scale
+                val destH = contentH * scale
+                val left = (sizePx - destW) / 2f
+                val top = (sizePx - destH) / 2f
+                val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                c2.drawBitmap(
+                    src,
+                    Rect(bounds[0], bounds[1], bounds[2], bounds[3]),
+                    RectF(left, top, left + destW, top + destH),
+                    artPaint,
+                )
+            }
+        }
+    }
+
+    // Faint top highlight for a gentle, clean depth.
+    val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(
+            0f, 0f, 0f, sizePx * 0.45f,
+            Color.argb(38, 255, 255, 255), Color.argb(0, 255, 255, 255),
+            Shader.TileMode.CLAMP,
+        )
+    }
+    c2.drawRect(0f, 0f, sizePx.toFloat(), sizePx * 0.45f, hiPaint)
+
+    // Inner hairline edge (6% black) so light tiles separate from the page.
+    val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = maxOf(1f, sizePx * 0.006f)
+        color = Color.argb(16, 0, 0, 0)
+    }
+    c2.drawPath(squircle, edgePaint)
+    c2.restore()
+
+    return BitmapDrawable(context.resources, out)
+}
+
+private fun superellipsePath(sizePx: Int): Path {
+    val path = Path()
+    val center = sizePx / 2f
+    val power = 2f / 4.4f
+    val steps = 72
+    for (i in 0..steps) {
+        val theta = (2f * PI.toFloat() * i / steps)
+        val ct = cos(theta)
+        val st = kotlin.math.sin(theta)
+        val x = center + center * (if (ct >= 0f) 1f else -1f) * abs(ct).pow(power)
+        val y = center + center * (if (st >= 0f) 1f else -1f) * abs(st).pow(power)
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    return path
+}
+
+/** [left, top, right, bottomExcl] of pixels with alpha > 15, or null. */
+private fun alphaBounds(src: Bitmap): IntArray? {
+    val w = src.width
+    val h = src.height
+    val pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    var minX = w
+    var minY = h
+    var maxX = -1
+    var maxY = -1
+    for (y in 0 until h) {
+        val row = y * w
+        for (x in 0 until w) {
+            if (Color.alpha(pixels[row + x]) > 15) {
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
+            }
+        }
+    }
+    return if (maxX < 0) null else intArrayOf(minX, minY, maxX + 1, maxY + 1)
+}
+
+private fun drawNormalizerBackground(c: Canvas, src: Bitmap, sizePx: Int, context: Context) {
+    val dominant = dominantEdgeColor(src)
+    val base = dominant ?: neutralTileColor(context)
+    val lift = if (dominant != null) 0.38f else 0.12f
+    val light = Color.rgb(
+        (Color.red(base) + (255 - Color.red(base)) * lift).toInt(),
+        (Color.green(base) + (255 - Color.green(base)) * lift).toInt(),
+        (Color.blue(base) + (255 - Color.blue(base)) * lift).toInt(),
+    )
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = LinearGradient(0f, 0f, 0f, sizePx.toFloat(), light, base, Shader.TileMode.CLAMP)
+    }
+    c.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), paint)
+}
+
+private fun dominantEdgeColor(src: Bitmap): Int? {
+    val w = src.width
+    val h = src.height
+    if (w <= 0 || h <= 0) return null
+    val inset = (minOf(w, h) * 0.02f).toInt().coerceIn(0, minOf(w, h) / 2 - 1)
+    val step = maxOf(1, minOf(w, h) / 24)
+    var rSum = 0
+    var gSum = 0
+    var bSum = 0
+    var count = 0
+    fun sample(x: Int, y: Int) {
+        val px = src.getPixel(x, y)
+        if (Color.alpha(px) > 128) {
+            rSum += Color.red(px)
+            gSum += Color.green(px)
+            bSum += Color.blue(px)
+            count++
+        }
+    }
+    var x = inset
+    while (x < w - inset) {
+        sample(x, inset)
+        sample(x, h - 1 - inset)
+        x += step
+    }
+    var y = inset
+    while (y < h - inset) {
+        sample(inset, y)
+        sample(w - 1 - inset, y)
+        y += step
+    }
+    return if (count == 0) null else Color.rgb(rSum / count, gSum / count, bSum / count)
+}
+
+private fun neutralTileColor(context: Context): Int {
+    // AppVH is outside the Activity, so resolve the theme color directly.
+    val tv = TypedValue()
+    context.theme.resolveAttribute(com.google.android.material.R.attr.colorSurface, tv, true)
+    val surface = tv.data
+    val luminance = (0.299 * Color.red(surface) + 0.587 * Color.green(surface) + 0.114 * Color.blue(surface)) / 255.0
+    return if (luminance < 0.5) Color.rgb(0x1E, 0x20, 0x24) else Color.rgb(0xF5, 0xF6, 0xF8)
 }
