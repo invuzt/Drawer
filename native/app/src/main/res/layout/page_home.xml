@@ -49,18 +49,6 @@
             android:textSize="14sp" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/homeHint"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="40dp"
-        android:gravity="center_horizontal"
-        android:paddingLeft="32dp"
-        android:paddingRight="32dp"
-        android:text="Swipe up for all apps&#10;Long-press an app in Drawer, then tap Add to Home"
-        android:textColor="?attr/colorOnSurfaceVariant"
-        android:textSize="14sp" />
-
     <View
         android:layout_width="match_parent"
         android:layout_height="0dp"

@@ -10,10 +10,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -73,7 +78,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sortBtn: TextView
     private lateinit var menuBtn: TextView
     private lateinit var homeAppsView: RecyclerView
-    private lateinit var homeHint: TextView
     private lateinit var clockText: TextView
     private lateinit var dateText: TextView
     private lateinit var alarmText: TextView
@@ -164,7 +168,6 @@ class MainActivity : AppCompatActivity() {
         sortBtn = findViewById(R.id.sortBtn)
         menuBtn = findViewById(R.id.menuBtn)
         homeAppsView = findViewById(R.id.homeApps)
-        homeHint = findViewById(R.id.homeHint)
         clockText = findViewById(R.id.clockText)
         dateText = findViewById(R.id.dateText)
         alarmText = findViewById(R.id.alarmText)
@@ -489,7 +492,6 @@ class MainActivity : AppCompatActivity() {
         }
         val pinned = homeIds.mapNotNull { byId[it] }
         homeAdapter.submit(pinned)
-        homeHint.visibility = if (pinned.isEmpty()) View.VISIBLE else View.GONE
         homeAppsView.visibility = if (pinned.isEmpty()) View.GONE else View.VISIBLE
         if (pinned.isNotEmpty()) {
             val rows = ((pinned.size + 3) / 4).coerceAtMost(6)
@@ -1016,19 +1018,91 @@ class AppVH(
      * Mask any icon into a squircle so every app, whatever corner or adaptive
      * shape it ships with, ends up with the same rounded outline.
      */
+    /**
+     * Samsung One UI-style tile: a 1:1 squircle held upright (0 degrees) with a
+     * continuous corner radius of 24% of its width. The app's own artwork is
+     * scaled into the central safe zone (68% of the tile, centred) over a clean,
+     * bright vertical gradient sampled from the icon's own corner colour, with
+     * a soft drop shadow and a faint top highlight for subtle depth. The
+     * artwork itself is never redrawn or replaced, so every app stays
+     * recognisable; only its container is made uniform.
+     */
     private fun toRoundedIcon(d: Drawable, sizePx: Int): Drawable {
         if (sizePx <= 0) return d
         val src = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c = Canvas(src)
         d.setBounds(0, 0, sizePx, sizePx)
         d.draw(c)
-        val radius = (sizePx * 0.24f).toInt()
+
+        val radius = sizePx * 0.24f
+        val squircle = Path().apply {
+            addRoundRect(RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()), radius, radius, Path.Direction.CCW)
+        }
+
+        // Sample the icon's corners for the background tint; fall back to a
+        // clean near-white when the corners are transparent.
+        val inset = (sizePx * 0.04f).toInt().coerceIn(1, maxOf(1, sizePx / 2 - 1))
+        val corners = listOf(
+            src.getPixel(inset, inset), src.getPixel(sizePx - 1 - inset, inset),
+            src.getPixel(inset, sizePx - 1 - inset), src.getPixel(sizePx - 1 - inset, sizePx - 1 - inset),
+        ).filter { Color.alpha(it) > 128 }
+        val bg: Int? = if (corners.isEmpty()) null else {
+            var r = 0; var g = 0; var b = 0
+            corners.forEach { r += Color.red(it); g += Color.green(it); b += Color.blue(it) }
+            Color.rgb(r / corners.size, g / corners.size, b / corners.size)
+        }
+
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
         val c2 = Canvas(out)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
-        val path = Path().apply { addRoundRect(RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat()), radius.toFloat(), radius.toFloat(), Path.Direction.CCW) }
-        c2.drawPath(path, paint)
+
+        // Subtle depth: a soft shadow peeking out below the tile.
+        c2.save()
+        c2.translate(0f, sizePx * 0.03f)
+        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(46, 0, 0, 0)
+            maskFilter = BlurMaskFilter(sizePx * 0.035f, BlurMaskFilter.Blur.NORMAL)
+        }
+        c2.drawPath(squircle, shadow)
+        c2.restore()
+
+        c2.save()
+        c2.clipPath(squircle)
+        if (bg != null) {
+            val light = Color.rgb(
+                (Color.red(bg) + (255 - Color.red(bg)) * 0.38f).toInt(),
+                (Color.green(bg) + (255 - Color.green(bg)) * 0.38f).toInt(),
+                (Color.blue(bg) + (255 - Color.blue(bg)) * 0.38f).toInt(),
+            )
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, sizePx.toFloat(), light, bg, Shader.TileMode.CLAMP)
+            }
+            c2.drawRect(0f, 0f, sizePx.toFloat(), sizePx.toFloat(), bgPaint)
+        } else {
+            c2.drawBitmap(src, Rect(0, 0, sizePx, sizePx), Rect(0, 0, sizePx, sizePx), null)
+        }
+
+        // The app's artwork, centred in the safe zone.
+        val content = (sizePx * 0.68f).toInt()
+        val offset = (sizePx - content) / 2
+        val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        c2.drawBitmap(
+            src,
+            Rect(0, 0, sizePx, sizePx),
+            Rect(offset, offset, offset + content, offset + content),
+            artPaint,
+        )
+
+        // Faint top highlight for a gentle, clean depth.
+        val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, sizePx * 0.45f,
+                Color.argb(38, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                Shader.TileMode.CLAMP,
+            )
+        }
+        c2.drawRect(0f, 0f, sizePx.toFloat(), sizePx * 0.45f, hiPaint)
+        c2.restore()
+
         return BitmapDrawable(itemView.resources, out)
     }
 
