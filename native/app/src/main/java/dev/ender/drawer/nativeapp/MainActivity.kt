@@ -6,8 +6,6 @@ import android.app.AlarmManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.Context
-import androidx.core.content.ContentUris
-import android.content.ContentValues
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -19,7 +17,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -45,7 +42,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.RecyclerView
 import java.text.DateFormat
 import java.util.Date
-import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import org.json.JSONArray
@@ -117,6 +113,27 @@ class MainActivity : AppCompatActivity() {
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         refreshHomeButton()
     }
+
+    private val backupCreate = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = pendingBackupJson
+        pendingBackupJson = null
+        if (uri != null && text != null) {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
+        }
+    }
+    private val restoreGetContent = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }?.let { json ->
+                restoreBackupJson(json)
+            } ?: run {
+                Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
+        }
+    }
+    private var pendingBackupJson: String? = null
 
     private val prefs by lazy { getSharedPreferences("drawer_native", Context.MODE_PRIVATE) }
 
@@ -783,72 +800,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createBackup() {
-        val json = currentBackupJson()
-        prefs.edit().putString("backup_json", json).apply()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Public media store location, so the backup outlives an uninstall.
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.Media.DISPLAY_NAME, "drawer_backup_${System.currentTimeMillis()}.json")
-                put(MediaStore.Downloads.Media.MIME_TYPE, "application/json")
-                put(MediaStore.Downloads.Media.RELATIVE_PATH, "Drawer/")
-            }
-            val uri = contentResolver.insert(MediaStore.Downloads.External.CONTENT_URI, values)
-            if (uri == null) {
-                Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
-                return
-            }
-            contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                ?: run { Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show(); return }
-            Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val dir = getExternalFilesDir(null) ?: run {
-            Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val target = File(File(dir, "backups"), "drawer_backup.json")
-        runCatching {
-            target.parentFile?.mkdirs()
-            target.writeText(json)
-        }
-        Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun readLatestBackup(): String? {
-        val uris = mutableListOf<Uri>()
-        runCatching {
-            contentResolver.query(
-                MediaStore.Downloads.External.CONTENT_URI,
-                arrayOf(MediaStore.Downloads.Media.DISPLAY_NAME, MediaStore.Downloads.Media._ID),
-                "${MediaStore.Downloads.Media.DISPLAY_NAME} LIKE 'drawer_backup_%'",
-                null, "${MediaStore.Downloads.Media.DATE_ADDED} DESC", null
-            )?.use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(c.getColumnIndexOrThrow(MediaStore.Downloads.Media._ID))
-                    uris.add(ContentUris.withAppendedId(MediaStore.Downloads.External.CONTENT_URI, id))
-                }
-            }
-        }
-        for (uri in uris) {
-            runCatching {
-                contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-            }?.let { return it }
-        }
-        return null
+        pendingBackupJson = currentBackupJson()
+        backupCreate.launch("drawer_backup.json")
     }
 
     private fun restoreBackup() {
-        val json = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            readLatestBackup()
-        } else {
-            runCatching { File(getExternalFilesDir(null), "backups/drawer_backup.json")?.readText() }
-                .getOrNull()
-                ?: prefs.getString("backup_json", null)
-        }
-        json ?: run {
-            Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
-            return
-        }
+        restoreGetContent.launch("application/json")
+    }
+
+    private fun restoreBackupJson(json: String) {
         val jo = runCatching { JSONObject(json) }.getOrNull() ?: run {
             Toast.makeText(this, "Backup is not valid", Toast.LENGTH_SHORT).show()
             return
