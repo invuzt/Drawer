@@ -695,17 +695,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showIconPicker(app: AppEntry) {
-        val others = allApps.filter { it.id != app.id }
-        if (others.isEmpty()) {
-            Toast.makeText(this, "No other apps to take an icon from", Toast.LENGTH_SHORT).show()
-            return
-        }
+        val candidates = allApps.filter { it.id != app.id }.toMutableList()
+        candidates.add(0, app)
         AlertDialog.Builder(this)
             .setTitle("Icon from")
-            .setItems(others.map { it.name }.toTypedArray()) { _, which ->
-                val src = others[which]
-                prefs.edit().putString("icon_override_${app.id}", src.id).apply()
-                iconOverrides[app.id] = src.id
+            .setItems(candidates.map { it.name }.toTypedArray()) { _, which ->
+                val src = candidates[which]
+                if (src.id != app.id) {
+                    prefs.edit().putString("icon_override_${app.id}", src.id).apply()
+                    iconOverrides[app.id] = src.id
+                } else {
+                    prefs.edit().remove("icon_override_${app.id}").apply()
+                    iconOverrides.remove(app.id)
+                }
                 loadApps()
                 Toast.makeText(this, "Icon set", Toast.LENGTH_SHORT).show()
             }
