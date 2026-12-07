@@ -13,7 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
@@ -1028,8 +1028,8 @@ class AppVH(
         val c2 = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.shader = android.graphics.BitmapShader(src, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
-        val path = Path().apply { addRoundRect(Rect(0, 0, sizePx, sizePx), radius.toFloat(), radius.toFloat(), Path.Direction.CCW) }
-        c2.draw(path, paint)
+        val path = Path().apply { addRoundRect(RectF(0, 0, sizePx, sizePx), radius.toFloat(), radius.toFloat(), Path.Direction.CCW) }
+        c2.drawPath(path, paint)
         return BitmapDrawable(itemView.resources, out)
     }
 
