@@ -1,105 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/homeRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?attr/colorSurface"
-    android:orientation="vertical">
+    android:background="?attr/colorSurface">
 
-    <LinearLayout
+    <!-- Home board: clock widget, pinned icons and the search pill live here
+         as grid items (4 cols x 10 rows) that can be arranged in edit mode. -->
+    <FrameLayout
+        android:id="@+id/homeBoard"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:gravity="center_horizontal"
-        android:orientation="vertical"
-        android:paddingLeft="16dp"
-        android:paddingTop="44dp"
-        android:paddingRight="16dp">
-
-        <TextView
-            android:id="@+id/clockText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="00:00"
-            android:textColor="?attr/colorOnSurface"
-            android:textFontWeight="600"
-            android:textSize="60sp" />
-
-        <TextView
-            android:id="@+id/dateText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="16sp" />
-
-        <TextView
-            android:id="@+id/alarmText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/batteryText"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="14sp" />
-    </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/homeApps"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="14dp"
-        android:clipToPadding="false"
-        android:overScrollMode="never"
-        android:paddingLeft="10dp"
-        android:paddingTop="4dp"
-        android:paddingRight="10dp"
-        android:paddingBottom="4dp" />
-
-    <LinearLayout
-        android:id="@+id/homeSearchPill"
-        android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:layout_marginStart="18dp"
-        android:layout_marginEnd="18dp"
-        android:layout_marginBottom="18dp"
-        android:background="@drawable/search_pill_bg"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="15dp"
-        android:paddingEnd="15dp">
-
-        <ImageView
-            android:layout_width="19dp"
-            android:layout_height="19dp"
-            android:contentDescription="@null"
-            android:src="@drawable/ic_search" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="9dp"
-            android:layout_weight="1"
-            android:text="Search apps"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="15sp" />
-
-        <TextView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:gravity="center"
-            android:text="⋯"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="16sp" />
-    </LinearLayout>
-</LinearLayout>
+        android:layout_height="match_parent"
+        android:clipChildren="false" />
+</FrameLayout>

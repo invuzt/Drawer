@@ -67,6 +67,7 @@ import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.floor
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.ln
@@ -92,7 +93,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var appsView: RecyclerView
     private lateinit var search: EditText
     private lateinit var homeSearchPill: View
-    private lateinit var homeAppsView: RecyclerView
+    private lateinit var homeBoard: FrameLayout
+    private var gridIndicatorView: GridIndicatorView? = null
+    private var snapPreviewView: View? = null
+    private val homeBoardItems = mutableListOf<HomeBoardItem>()
+    private val homePositions = mutableMapOf<String, Pair<Int, Int>>()
+    private var clockVisible = true
+    private var searchPillVisible = true
+    private var clockWidgetView: View? = null
+    private var undoPillView: View? = null
+    private var undoRunnable: Runnable? = null
+    private val openLocks = mutableMapOf<String, Long>()
+    private var boardDragItem: HomeBoardItem? = null
+    private var boardDragging = false
+    private var boardTracker: VelocityTracker? = null
+    private var boardDownRawX = 0f
+    private var boardDownRawY = 0f
+    private var boardGrabOffsetX = 0f
+    private var boardGrabOffsetY = 0f
+    private var boardStartCol = 0
+    private var boardStartRow = 0
+    private var boardCurCol = 0
+    private var boardCurRow = 0
+    private var boardLayoutHooked = false
     private lateinit var clockText: TextView
     private lateinit var dateText: TextView
     private lateinit var alarmText: TextView
@@ -195,12 +218,6 @@ class MainActivity : AppCompatActivity() {
         iconSizeDp = { iconSizeDp }
     )
 
-    private val homeAdapter = AppsAdapter(
-        onClick = { app, source -> if (!editMode) launchApp(app, source) },
-        onLongClick = { },
-        iconSizeDp = { iconSizeDp }
-    )
-
     private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
     }
 
@@ -241,12 +258,7 @@ class MainActivity : AppCompatActivity() {
 
         appsView = findViewById(R.id.apps)
         search = findViewById(R.id.search)
-        homeSearchPill = findViewById(R.id.homeSearchPill)
-        homeAppsView = findViewById(R.id.homeApps)
-        clockText = findViewById(R.id.clockText)
-        dateText = findViewById(R.id.dateText)
-        alarmText = findViewById(R.id.alarmText)
-        batteryText = findViewById(R.id.batteryText)
+        homeBoard = findViewById(R.id.homeBoard)
         drawerPageView = findViewById(R.id.drawerPage)
         scrimView = findViewById(R.id.scrimView)
         topScrimView = findViewById(R.id.topScrimView)
@@ -261,10 +273,6 @@ class MainActivity : AppCompatActivity() {
         }
         drawerCard.clipToOutline = true
         homePageView = findViewById(R.id.homePage)
-
-        homeAppsView.layoutManager = GridLayoutManager(this, 4)
-        homeAppsView.adapter = homeAdapter
-        homeAppsView.itemAnimator = null
 
         // Keep bottom controls/grid above the navigation bar, and lift the whole
         // bottom panel above the keyboard when it opens (targetSdk 35 is edge-to-edge,
@@ -354,24 +362,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        homeSearchPill.setOnClickListener { openDrawerAndSearch() }
-        homeSearchPill.setOnTouchListener { v, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    pillPressSpring?.cancel()
-                    pillPressSpring = FloatSpring(v.scaleX, 0.96f, 1200f, 0.80f) { s ->
-                        v.scaleX = s; v.scaleY = s
-                    }.also { it.start() }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    pillPressSpring?.cancel()
-                    pillPressSpring = FloatSpring(v.scaleX, 1f, 1200f, 0.80f) { s ->
-                        v.scaleX = s; v.scaleY = s
-                    }.also { it.start() }
-                }
-            }
-            false
-        }
+        buildHomeBoard()
         updateClockWidget()
         val batteryIntent = registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (batteryIntent != null) updateBatteryWidget(batteryIntent)
@@ -452,6 +443,23 @@ class MainActivity : AppCompatActivity() {
         val savedHome = prefs.getString("home_apps", "") ?: ""
         if (savedHome.isNotEmpty()) {
             homeIds.addAll(savedHome.split(",").filter { it.isNotEmpty() })
+        }
+        clockVisible = prefs.getBoolean("clock_visible", true)
+        searchPillVisible = prefs.getBoolean("search_pill_visible", true)
+        homePositions.clear()
+        val savedPositions = prefs.getString("home_positions", "") ?: ""
+        if (savedPositions.isNotEmpty()) {
+            for (entry in savedPositions.split(";")) {
+                val eq = entry.indexOf('=')
+                if (eq > 0) {
+                    val parts = entry.substring(eq + 1).split(",")
+                    val col = parts.getOrNull(0)?.toIntOrNull()
+                    val row = parts.getOrNull(1)?.toIntOrNull()
+                    if (col != null && row != null) {
+                        homePositions[entry.substring(0, eq)] = col to row
+                    }
+                }
+            }
         }
         iconOverrides.clear()
         prefs.getAll().forEach { (k, v) ->
@@ -748,7 +756,7 @@ class MainActivity : AppCompatActivity() {
                 childCancelled = false
                 canCloseDrawer = startOffsetPx < pageHeightPx * 0.5f && !appsView.canScrollVertically(-1)
                 cancelHomeLongPress()
-                if (isHomePage && pageOffsetPx > pageHeightPx * 0.5f) {
+                if (isHomePage && !editMode && pageOffsetPx > pageHeightPx * 0.5f) {
                     homeLongPressPending = true
                     widgetHandler.postDelayed(homeLongPressRunnable, 450L)
                 }
@@ -762,6 +770,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (floatingOverlay != null && (abs(dx) > touchSlopPx * 2 || abs(dy) > touchSlopPx * 2)) {
                     dismissFloatingMenu(immediate = true)
+                }
+                if (editMode && startOffsetPx > pageHeightPx * 0.5f) {
+                    // While editing Home, touches belong to the board, not the pager.
+                    return super.dispatchTouchEvent(ev)
                 }
                 if (!draggingPage && !draggingDownForNotifications &&
                     abs(dy) > touchSlopPx && abs(dy) > abs(dx) * 1.4f
@@ -837,10 +849,11 @@ class MainActivity : AppCompatActivity() {
         val pkg = lastLaunchedId ?: return
         lastLaunchedId = null
         // Settle whichever copy of the icon is on screen.
+        val homeTile = homeBoardItems.firstOrNull { it.kind == BoardKind.ICON && it.id == pkg }?.view
         val tile = if (isHomePage) {
-            findTile(homeAppsView, pkg) ?: findTile(appsView, pkg)
+            homeTile ?: findTile(appsView, pkg)
         } else {
-            findTile(appsView, pkg) ?: findTile(homeAppsView, pkg)
+            findTile(appsView, pkg) ?: homeTile
         } ?: return
         tile.animate().cancel()
         tile.scaleX = 1.22f
@@ -869,10 +882,12 @@ class MainActivity : AppCompatActivity() {
         } else {
             Choreographer.getInstance().removeFrameCallback(wiggleCallback)
             wiggleStartNs = 0L
-            for (rv in listOf(appsView, homeAppsView)) {
+            for (rv in listOf(appsView)) {
                 for (i in 0 until rv.childCount) rv.getChildAt(i).rotation = 0f
             }
+            for (item in homeBoardItems) item.view.rotation = 0f
         }
+        updateBoardEditAffordances()
     }
 
     private fun updateWiggle(frameTimeNanos: Long) {
@@ -881,12 +896,15 @@ class MainActivity : AppCompatActivity() {
         val t = (frameTimeNanos - wiggleStartNs) / 1_000_000_000f
         val amplitudeDeg = 2f
         val omega = (2.0 * PI * 3.75).toFloat()
-        for (rv in listOf(appsView, homeAppsView)) {
+        for (rv in listOf(appsView)) {
             for (i in 0 until rv.childCount) {
                 val child = rv.getChildAt(i)
                 val holder = rv.getChildViewHolder(child) as? AppVH ?: continue
                 child.rotation = amplitudeDeg * sin(omega * t + holder.wigglePhase)
             }
+        }
+        for (item in homeBoardItems) {
+            item.view.rotation = amplitudeDeg * sin(omega * t + phaseForId(item.id))
         }
         Choreographer.getInstance().postFrameCallback(wiggleCallback)
     }
@@ -898,16 +916,7 @@ class MainActivity : AppCompatActivity() {
             homeIds.retainAll(byId.keys)
             if (homeIds.size != before) saveHome()
         }
-        val pinned = homeIds.mapNotNull { byId[it] }
-        homeAdapter.submit(pinned)
-        homeAppsView.visibility = if (pinned.isEmpty()) View.GONE else View.VISIBLE
-        if (pinned.isNotEmpty()) {
-            val rows = ((pinned.size + 3) / 4).coerceAtMost(6)
-            val itemHeightPx = ((iconSizeDp + 44) * resources.displayMetrics.density).toInt()
-            val lp = homeAppsView.layoutParams
-            lp.height = rows * itemHeightPx
-            homeAppsView.layoutParams = lp
-        }
+        refreshBoardIcons()
     }
 
     private fun addToHome(app: AppEntry) {
@@ -1175,23 +1184,23 @@ class MainActivity : AppCompatActivity() {
         if (homeSearchPill.getGlobalVisibleRect(pillRect) && pillRect.contains(x.toInt(), y.toInt())) {
             return
         }
-        for (i in 0 until homeAppsView.childCount) {
-            val child = homeAppsView.getChildAt(i)
+        for (item in homeBoardItems) {
             val rect = Rect()
-            if (child.getGlobalVisibleRect(rect) && rect.contains(x.toInt(), y.toInt())) {
-                val holder = homeAppsView.getChildViewHolder(child) as? AppVH
-                val app = allApps.firstOrNull { it.id == holder?.appId }
-                if (app != null) {
+            if (item.view.getGlobalVisibleRect(rect) && rect.contains(x.toInt(), y.toInt())) {
+                val app = item.app
+                if (item.kind == BoardKind.ICON && app != null) {
                     showFloatingMenu(rect.centerX().toFloat(), rect.bottom.toFloat(), app.name, homeIconItems(app))
                     return
                 }
+                break
             }
         }
         showFloatingMenu(x, y, "Settings", homeSettingsItems())
     }
 
     private fun homeIconItems(app: AppEntry): List<Pair<String, () -> Unit>> {
-        val iconView = findTile(homeAppsView, app.id)?.findViewById<View>(R.id.icon)
+        val iconView = homeBoardItems.firstOrNull { it.kind == BoardKind.ICON && it.id == app.id }
+            ?.view?.findViewById<View>(R.id.icon)
         return listOf(
             "Open" to { launchApp(app, iconView) },
             "App info" to { openAppInfo(app.id) },
@@ -1203,16 +1212,31 @@ class MainActivity : AppCompatActivity() {
 
     private fun homeSettingsItems(): List<Pair<String, () -> Unit>> {
         val hiddenLabel = if (hidden.isNotEmpty()) "Hidden apps (${hidden.size})" else "Hidden apps"
-        return listOf(
+        val items = mutableListOf<Pair<String, () -> Unit>>(
             (if (isDefaultHome()) "Home app \u2713" else "Set as Home") to { requestDefaultHome() },
             (if (sortMode == SortMode.RECENT) "Sort: Recent" else "Sort: A-Z") to { toggleSort() },
             "Icon size" to { showIconSizeDialog() },
             (if (editMode) "Done editing" else "Edit mode") to { setEditMode(!editMode) },
             hiddenLabel to { showHiddenApps() },
-            "Refresh apps" to { loadApps() },
-            "Backup apps" to { createBackup() },
-            "Restore apps" to { restoreBackup() },
         )
+        if (!clockVisible) {
+            items.add("Show clock widget" to {
+                clockVisible = true
+                prefs.edit().putBoolean("clock_visible", true).apply()
+                buildHomeBoard()
+            })
+        }
+        if (!searchPillVisible) {
+            items.add("Show search bar" to {
+                searchPillVisible = true
+                prefs.edit().putBoolean("search_pill_visible", true).apply()
+                buildHomeBoard()
+            })
+        }
+        items.add("Refresh apps" to { loadApps() })
+        items.add("Backup apps" to { createBackup() })
+        items.add("Restore apps" to { restoreBackup() })
+        return items
     }
 
     /**
@@ -1369,6 +1393,591 @@ class MainActivity : AppCompatActivity() {
         spring.start()
     }
 
+    // ------------------------------------------------------------------
+    // Home board: a 4 x 9 grid (16dp side margins, 8dp gaps) holding the
+    // clock widget (4x2), pinned icons (1x1) and the search pill (4x1).
+    // In edit mode everything can be dragged between cells, snapped with a
+    // preview, pushed aside on overlap, or removed via its corner badge.
+    // ------------------------------------------------------------------
+
+    private fun phaseForId(id: String): Float =
+        ((id.hashCode() and 0xFFFF).toFloat() / 65535f) * (2f * PI.toFloat())
+
+    private fun statusTopPx(): Int {
+        val bars = ViewCompat.getRootWindowInsets(homeBoard)
+            ?.getInsets(WindowInsetsCompat.Type.statusBars())
+        return bars?.top ?: (24f * resources.displayMetrics.density).toInt()
+    }
+
+    private fun boardMetrics(): BoardMetrics {
+        val density = resources.displayMetrics.density
+        val w = homeBoard.width.coerceAtLeast(1).toFloat()
+        val h = homeBoard.height.coerceAtLeast(1).toFloat()
+        val mx = 16f * density
+        val gap = 8f * density
+        val top = statusTopPx() + 12f * density
+        val bottom = 16f * density
+        val cellW = (w - 2f * mx - 3f * gap) / 4f
+        val cellH = (h - top - bottom - 8f * gap) / 9f
+        return BoardMetrics(cellW, cellH, mx, top, gap)
+    }
+
+    private fun snapRect(m: BoardMetrics, col: Int, row: Int, spanX: Int, spanY: Int): RectF {
+        val left = m.marginLeft + col * (m.cellW + m.gap)
+        val top = m.marginTop + row * (m.cellH + m.gap)
+        val width = spanX * m.cellW + (spanX - 1) * m.gap
+        val height = spanY * m.cellH + (spanY - 1) * m.gap
+        return RectF(left, top, left + width, top + height)
+    }
+
+    private fun rectsOverlap(
+        c1: Int, r1: Int, sx1: Int, sy1: Int,
+        c2: Int, r2: Int, sx2: Int, sy2: Int,
+    ): Boolean = c1 < c2 + sx2 && c1 + sx1 > c2 && r1 < r2 + sy2 && r1 + sy1 > r2
+
+    private fun findFreeCellScan(
+        spanX: Int, spanY: Int,
+        placed: List<PlacedBoardItem>, excludeId: String?,
+        fromBottom: Boolean,
+    ): Pair<Int, Int>? {
+        val rows = if (fromBottom) (9 - spanY downTo 0) else (0..9 - spanY)
+        for (row in rows) {
+            for (col in 0..4 - spanX) {
+                val hit = placed.any {
+                    it.id != excludeId && rectsOverlap(col, row, spanX, spanY, it.col, it.row, it.spanX, it.spanY)
+                }
+                if (!hit) return col to row
+            }
+        }
+        return null
+    }
+
+    private fun findNearestFreeCell(
+        spanX: Int, spanY: Int,
+        placed: List<PlacedBoardItem>, excludeId: String?,
+        originCol: Int, originRow: Int,
+    ): Pair<Int, Int>? {
+        val candidates = mutableListOf<Pair<Int, Int>>()
+        for (row in 0..9 - spanY) {
+            for (col in 0..4 - spanX) {
+                candidates.add(col to row)
+            }
+        }
+        candidates.sortWith(
+            compareBy(
+                { kotlin.math.abs(it.first - originCol) + kotlin.math.abs(it.second - originRow) },
+                { it.second },
+                { it.first },
+            ),
+        )
+        for ((col, row) in candidates) {
+            val hit = placed.any {
+                it.id != excludeId && rectsOverlap(col, row, spanX, spanY, it.col, it.row, it.spanX, it.spanY)
+            }
+            if (!hit) return col to row
+        }
+        return null
+    }
+
+    private fun resolveBoardPlacements(): List<PlacedBoardItem> {
+        val placed = mutableListOf<PlacedBoardItem>()
+        fun claim(id: String, kind: BoardKind, sx: Int, sy: Int, app: AppEntry?, fromBottom: Boolean) {
+            val saved = homePositions[id]
+            val pos = if (saved != null &&
+                saved.first in 0..4 - sx && saved.second in 0..9 - sy &&
+                placed.none { rectsOverlap(saved.first, saved.second, sx, sy, it.col, it.row, it.spanX, it.spanY) }
+            ) {
+                saved
+            } else {
+                findFreeCellScan(sx, sy, placed, null, fromBottom)
+            } ?: return
+            placed.add(PlacedBoardItem(id, kind, sx, sy, pos.first, pos.second, app))
+        }
+        if (clockVisible) claim("clock", BoardKind.CLOCK, 4, 2, null, false)
+        if (searchPillVisible) claim("pill", BoardKind.PILL, 4, 1, null, true)
+        val byId = allApps.associateBy { it.id }
+        for (pkg in homeIds) {
+            val app = byId[pkg] ?: continue
+            claim(pkg, BoardKind.ICON, 1, 1, app, true)
+        }
+        for (item in placed) homePositions[item.id] = item.col to item.row
+        saveHomePositions()
+        return placed
+    }
+
+    private fun saveHomePositions() {
+        val text = homePositions.entries.joinToString(";") { (id, pos) -> "$id=${pos.first},${pos.second}" }
+        prefs.edit().putString("home_positions", text).apply()
+    }
+
+    private fun buildHomeBoard() {
+        homeBoard.removeAllViews()
+        homeBoardItems.clear()
+        gridIndicatorView = GridIndicatorView(this).apply {
+            visibility = if (editMode) View.VISIBLE else View.GONE
+        }
+        homeBoard.addView(
+            gridIndicatorView,
+            FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        snapPreviewView = makeSnapPreview()
+        homeBoard.addView(
+            snapPreviewView,
+            FrameLayout.LayoutParams(0, 0),
+        )
+        if (!boardLayoutHooked) {
+            boardLayoutHooked = true
+            homeBoard.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (boardDragItem == null) layoutBoardItems(false)
+            }
+        }
+        for (spec in resolveBoardPlacements()) addBoardElement(spec)
+        layoutBoardItems(false)
+        updateBoardEditAffordances()
+    }
+
+    private fun makeSnapPreview(): View {
+        val strokeColor = resolveThemeColor(com.google.android.material.R.attr.colorPrimary)
+        val bg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 16f * resources.displayMetrics.density
+            setColor(Color.argb(31, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor)))
+            setStroke(
+                maxOf(1, resources.displayMetrics.density.toInt()),
+                Color.argb(115, Color.red(strokeColor), Color.green(strokeColor), Color.blue(strokeColor)),
+            )
+        }
+        return View(this).apply {
+            background = bg
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+    }
+
+    private fun addBoardElement(spec: PlacedBoardItem) {
+        val view: View = when (spec.kind) {
+            BoardKind.CLOCK -> {
+                if (clockWidgetView == null) {
+                    val inflated = LayoutInflater.from(this).inflate(R.layout.widget_clock, homeBoard, false)
+                    clockText = inflated.findViewById(R.id.clockText)
+                    dateText = inflated.findViewById(R.id.dateText)
+                    alarmText = inflated.findViewById(R.id.alarmText)
+                    batteryText = inflated.findViewById(R.id.batteryText)
+                    clockWidgetView = inflated
+                }
+                clockWidgetView!!
+            }
+            BoardKind.PILL -> {
+                if (!::homeSearchPill.isInitialized) {
+                    val inflated = LayoutInflater.from(this).inflate(R.layout.widget_search_pill, homeBoard, false)
+                    homeSearchPill = inflated
+                    inflated.setOnClickListener { if (!editMode) openDrawerAndSearch() }
+                }
+                homeSearchPill
+            }
+            BoardKind.ICON -> {
+                val app = spec.app ?: return
+                val inflated = LayoutInflater.from(this).inflate(R.layout.item_app, homeBoard, false)
+                val density = resources.displayMetrics.density
+                inflated.setPadding(
+                    (4f * density).toInt(), (2f * density).toInt(),
+                    (4f * density).toInt(), (2f * density).toInt(),
+                )
+                val icon = inflated.findViewById<ImageView>(R.id.icon)
+                val name = inflated.findViewById<TextView>(R.id.name)
+                name.text = app.name
+                val settingPx = (iconSizeDp * density).toInt()
+                val cellFitPx = if (homeBoard.width > 0) {
+                    (boardMetrics().cellH - 26f * density).toInt()
+                } else {
+                    settingPx
+                }
+                val size = minOf(settingPx, cellFitPx.coerceAtLeast((24f * density).toInt()))
+                icon.setImageDrawable(normalizeIcon(app.icon, size))
+                val lp = icon.layoutParams
+                lp.width = size
+                lp.height = size
+                icon.layoutParams = lp
+                inflated.setOnClickListener {
+                    if (!editMode) animateAndLaunch(app, inflated, icon)
+                }
+                inflated
+            }
+        }
+        val item = HomeBoardItem(spec.id, spec.kind, spec.spanX, spec.spanY, spec.col, spec.row, view, spec.app)
+        val badge = makeBadge(item)
+        item.badge = badge
+        item.view.setOnTouchListener { _, ev -> onBoardTouch(item, ev) }
+        homeBoard.addView(view, FrameLayout.LayoutParams(0, 0))
+        homeBoard.addView(badge, FrameLayout.LayoutParams(0, 0).apply {
+            width = (24f * resources.displayMetrics.density).toInt()
+            height = (24f * resources.displayMetrics.density).toInt()
+        })
+        homeBoardItems.add(item)
+    }
+
+    private fun makeBadge(item: HomeBoardItem): TextView {
+        val density = resources.displayMetrics.density
+        return TextView(this).apply {
+            text = "\u00D7"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.rgb(0xE5, 0x39, 0x35))
+                setStroke(maxOf(1, (1.5f * density).toInt()), Color.WHITE)
+            }
+            visibility = View.GONE
+            setOnClickListener { if (editMode) onBoardItemRemoveClicked(item) }
+        }
+    }
+
+    private fun refreshBoardIcons() {
+        if (!::homeBoard.isInitialized) return
+        val stale = homeBoardItems.filter { it.kind == BoardKind.ICON }
+        for (item in stale) {
+            item.springX?.cancel()
+            item.springY?.cancel()
+            homeBoard.removeView(item.view)
+            item.badge?.let { homeBoard.removeView(it) }
+        }
+        homeBoardItems.removeAll(stale.toSet())
+        val placed = resolveBoardPlacements()
+        for (item in homeBoardItems) {
+            placed.firstOrNull { it.id == item.id }?.let {
+                item.col = it.col
+                item.row = it.row
+            }
+        }
+        for (spec in placed.filter { it.kind == BoardKind.ICON }) addBoardElement(spec)
+        layoutBoardItems(false)
+        updateBoardEditAffordances()
+    }
+
+    private fun layoutBoardItems(animated: Boolean) {
+        if (homeBoard.width <= 0 || homeBoard.height <= 0) return
+        val m = boardMetrics()
+        for (item in homeBoardItems) {
+            val rect = snapRect(m, item.col, item.row, item.spanX, item.spanY)
+            item.widthPx = rect.width().toInt()
+            item.heightPx = rect.height().toInt()
+            val lp = item.view.layoutParams as? FrameLayout.LayoutParams ?: continue
+            lp.width = item.widthPx
+            lp.height = item.heightPx
+            item.view.layoutParams = lp
+            item.view.x = rect.left
+            item.view.y = rect.top
+            updateBadgePosition(item)
+        }
+        gridIndicatorView?.invalidate()
+    }
+
+    private fun updateBadgePosition(item: HomeBoardItem) {
+        val badge = item.badge ?: return
+        val half = badge.layoutParams?.width?.div(2) ?: 0
+        badge.x = item.view.x + item.widthPx - half
+        badge.y = item.view.y - half
+    }
+
+    private fun updateBoardEditAffordances() {
+        gridIndicatorView?.visibility = if (editMode) View.VISIBLE else View.GONE
+        for (item in homeBoardItems) {
+            item.badge?.visibility = if (editMode) View.VISIBLE else View.GONE
+        }
+        if (!editMode) snapPreviewView?.visibility = View.GONE
+    }
+
+    private fun animateAndLaunch(app: AppEntry, root: View, icon: View) {
+        val now = SystemClock.uptimeMillis()
+        val until = openLocks[app.id] ?: 0L
+        if (now < until) return
+        openLocks[app.id] = now + 400L
+        root.animate().cancel()
+        root.animate().scaleX(0.86f).scaleY(0.86f).setDuration(90L)
+            .setInterpolator(PathInterpolator(0.3f, 0f, 1f, 1f))
+            .withEndAction { launchApp(app, icon) }
+            .start()
+    }
+
+    private fun cellForPoint(px: Float, py: Float, spanX: Int, spanY: Int): Pair<Int, Int> {
+        val m = boardMetrics()
+        val col = floor((px - m.marginLeft + m.gap / 2f) / (m.cellW + m.gap))
+            .toInt().coerceIn(0, 4 - spanX)
+        val row = floor((py - m.marginTop + m.gap / 2f) / (m.cellH + m.gap))
+            .toInt().coerceIn(0, 9 - spanY)
+        return col to row
+    }
+
+    private fun updateSnapPreview(item: HomeBoardItem, col: Int, row: Int) {
+        val preview = snapPreviewView ?: return
+        val m = boardMetrics()
+        val rect = snapRect(m, col, row, item.spanX, item.spanY)
+        val lp = preview.layoutParams as? FrameLayout.LayoutParams ?: return
+        lp.width = rect.width().toInt()
+        lp.height = rect.height().toInt()
+        preview.layoutParams = lp
+        preview.x = rect.left
+        preview.y = rect.top
+        preview.visibility = View.VISIBLE
+        preview.bringToFront()
+    }
+
+    private fun onBoardTouch(item: HomeBoardItem, ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                boardTracker?.recycle()
+                boardTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
+                boardDownRawX = ev.rawX
+                boardDownRawY = ev.rawY
+                val loc = IntArray(2)
+                homeBoard.getLocationOnScreen(loc)
+                boardGrabOffsetX = (ev.rawX - loc[0]) - item.view.x
+                boardGrabOffsetY = (ev.rawY - loc[1]) - item.view.y
+                boardStartCol = item.col
+                boardStartRow = item.row
+                boardCurCol = item.col
+                boardCurRow = item.row
+                item.springX?.cancel()
+                item.springY?.cancel()
+                if (item.kind == BoardKind.PILL && !editMode) {
+                    pillPressSpring?.cancel()
+                    val v = item.view
+                    pillPressSpring = FloatSpring(v.scaleX, 0.96f, 1200f, 0.80f) { s ->
+                        v.scaleX = s; v.scaleY = s
+                    }.also { it.start() }
+                }
+                return editMode
+            }
+            MotionEvent.ACTION_MOVE -> {
+                boardTracker?.addMovement(ev)
+                if (!editMode) return false
+                if (!boardDragging) {
+                    val dx = ev.rawX - boardDownRawX
+                    val dy = ev.rawY - boardDownRawY
+                    if (dx * dx + dy * dy <= (touchSlopPx * 2f) * (touchSlopPx * 2f)) {
+                        return true
+                    }
+                    boardDragging = true
+                    boardDragItem = item
+                    item.view.bringToFront()
+                    item.badge?.bringToFront()
+                    item.view.scaleX = 1.04f
+                    item.view.scaleY = 1.04f
+                }
+                val loc = IntArray(2)
+                homeBoard.getLocationOnScreen(loc)
+                val px = ev.rawX - loc[0]
+                val py = ev.rawY - loc[1]
+                item.view.x = px - boardGrabOffsetX
+                item.view.y = py - boardGrabOffsetY
+                updateBadgePosition(item)
+                val cell = cellForPoint(px, py, item.spanX, item.spanY)
+                if (cell.first != boardCurCol || cell.second != boardCurRow) {
+                    boardCurCol = cell.first
+                    boardCurRow = cell.second
+                    updateSnapPreview(item, cell.first, cell.second)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                boardTracker?.computeCurrentVelocity(1000)
+                val vx = boardTracker?.xVelocity ?: 0f
+                val vy = boardTracker?.yVelocity ?: 0f
+                if (item.kind == BoardKind.PILL && !editMode) {
+                    pillPressSpring?.cancel()
+                    val v = item.view
+                    pillPressSpring = FloatSpring(v.scaleX, 1f, 1200f, 0.80f) { s ->
+                        v.scaleX = s; v.scaleY = s
+                    }.also { it.start() }
+                }
+                if (boardDragging && boardDragItem === item) {
+                    boardDragging = false
+                    boardDragItem = null
+                    snapPreviewView?.visibility = View.GONE
+                    val ok = ev.actionMasked == MotionEvent.ACTION_UP &&
+                        commitBoardDrop(item, boardCurCol, boardCurRow, vx, vy)
+                    if (!ok) {
+                        item.col = boardStartCol
+                        item.row = boardStartRow
+                        animateItemToCell(item, item.col, item.row, vx, vy)
+                    }
+                    boardTracker?.recycle()
+                    boardTracker = null
+                    return true
+                }
+                boardTracker?.recycle()
+                boardTracker = null
+                return editMode
+            }
+        }
+        return editMode
+    }
+
+    private fun commitBoardDrop(item: HomeBoardItem, col: Int, row: Int, vx: Float, vy: Float): Boolean {
+        val sim = homeBoardItems.associate { it.id to (it.col to it.row) }.toMutableMap()
+        fun simPlaced(): List<PlacedBoardItem> = homeBoardItems.map {
+            val pos = sim[it.id] ?: (it.col to it.row)
+            PlacedBoardItem(it.id, it.kind, it.spanX, it.spanY, pos.first, pos.second, it.app)
+        }
+        sim[item.id] = col to row
+        val displaced = homeBoardItems.filter {
+            it !== item && rectsOverlap(col, row, item.spanX, item.spanY, it.col, it.row, it.spanX, it.spanY)
+        }
+        for (other in displaced) {
+            val free = findNearestFreeCell(
+                other.spanX, other.spanY, simPlaced(), other.id, other.col, other.row,
+            ) ?: return false
+            sim[other.id] = free
+        }
+        val moved = mutableListOf<HomeBoardItem>()
+        for (it in homeBoardItems) {
+            val pos = sim[it.id] ?: continue
+            if (pos.first != it.col || pos.second != it.row) moved.add(it)
+            it.col = pos.first
+            it.row = pos.second
+            homePositions[it.id] = pos
+        }
+        saveHomePositions()
+        for (it in moved) {
+            animateItemToCell(it, it.col, it.row, if (it === item) vx else 0f, if (it === item) vy else 0f)
+        }
+        if (!moved.contains(item)) animateItemToCell(item, item.col, item.row, vx, vy)
+        return true
+    }
+
+    private fun animateItemToCell(item: HomeBoardItem, col: Int, row: Int, vx: Float, vy: Float) {
+        val m = boardMetrics()
+        val rect = snapRect(m, col, row, item.spanX, item.spanY)
+        item.springX?.cancel()
+        item.springY?.cancel()
+        val xs = FloatSpring(item.view.x, rect.left, 760f, 0.82f, initialVelocity = vx) { v ->
+            item.view.x = v
+            updateBadgePosition(item)
+        }
+        val ys = FloatSpring(item.view.y, rect.top, 760f, 0.82f, initialVelocity = vy) { v ->
+            item.view.y = v
+            updateBadgePosition(item)
+        }
+        item.springX = xs
+        item.springY = ys
+        item.view.animate().cancel()
+        item.view.animate().scaleX(1f).scaleY(1f).setDuration(180L).start()
+        xs.start()
+        ys.start()
+    }
+
+    private fun onBoardItemRemoveClicked(item: HomeBoardItem) {
+        when (item.kind) {
+            BoardKind.ICON -> {
+                val app = item.app ?: return
+                val index = homeIds.indexOf(app.id)
+                val pos = homePositions[app.id]
+                homePositions.remove(app.id)
+                saveHomePositions()
+                removeFromHome(app)
+                showUndoPill("Removed from Home") {
+                    if (index >= 0 && !homeIds.contains(app.id)) {
+                        homeIds.add(index.coerceAtMost(homeIds.size), app.id)
+                        saveHome()
+                        if (pos != null) homePositions[app.id] = pos
+                        saveHomePositions()
+                        refreshHome()
+                    }
+                }
+            }
+            BoardKind.CLOCK -> {
+                clockVisible = false
+                prefs.edit().putBoolean("clock_visible", false).apply()
+                detachBoardItem(item)
+                showUndoPill("Clock removed") {
+                    clockVisible = true
+                    prefs.edit().putBoolean("clock_visible", true).apply()
+                    buildHomeBoard()
+                }
+            }
+            BoardKind.PILL -> {
+                searchPillVisible = false
+                prefs.edit().putBoolean("search_pill_visible", false).apply()
+                detachBoardItem(item)
+                showUndoPill("Search bar removed") {
+                    searchPillVisible = true
+                    prefs.edit().putBoolean("search_pill_visible", true).apply()
+                    buildHomeBoard()
+                }
+            }
+        }
+    }
+
+    private fun detachBoardItem(item: HomeBoardItem) {
+        item.springX?.cancel()
+        item.springY?.cancel()
+        homeBoard.removeView(item.view)
+        item.badge?.let { homeBoard.removeView(it) }
+        homeBoardItems.remove(item)
+    }
+
+    private fun showUndoPill(message: String, onUndo: () -> Unit) {
+        dismissUndoPill()
+        val root = findViewById<FrameLayout>(R.id.rootFrame)
+        val density = resources.displayMetrics.density
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = oneUiPanelBackground(24f)
+            elevation = 8f * density
+            setPadding((18f * density).toInt(), (10f * density).toInt(), (18f * density).toInt(), (10f * density).toInt())
+        }
+        val label = TextView(this).apply {
+            text = message
+            textSize = 14f
+            setTextColor(resolveThemeColor(com.google.android.material.R.attr.colorOnSurface))
+        }
+        pill.addView(label)
+        val undo = TextView(this).apply {
+            text = "Undo"
+            textSize = 14f
+            setTextColor(resolveThemeColor(com.google.android.material.R.attr.colorPrimary))
+            setPadding((16f * density).toInt(), 0, 0, 0)
+            setOnClickListener {
+                dismissUndoPill()
+                onUndo()
+            }
+        }
+        pill.addView(undo)
+        val lp = FrameLayout.LayoutParams(
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
+        )
+        lp.bottomMargin = (28f * density).toInt()
+        pill.scaleX = 0.82f
+        pill.scaleY = 0.82f
+        pill.alpha = 0f
+        root.addView(pill, lp)
+        undoPillView = pill
+        val spring = FloatSpring(0.82f, 1f, 1000f, 0.82f) { v ->
+            pill.scaleX = v
+            pill.scaleY = v
+            pill.alpha = ((v - 0.82f) / 0.18f).coerceIn(0f, 1f)
+        }
+        spring.start()
+        val runnable = Runnable { dismissUndoPill() }
+        undoRunnable = runnable
+        widgetHandler.postDelayed(runnable, 4000L)
+    }
+
+    private fun dismissUndoPill() {
+        undoRunnable?.let { widgetHandler.removeCallbacks(it) }
+        undoRunnable = null
+        undoPillView?.let { (it.parent as? android.view.ViewGroup)?.removeView(it) }
+        undoPillView = null
+    }
+
     private fun openAppInfo(pkg: String) {
         val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1397,7 +2006,6 @@ class MainActivity : AppCompatActivity() {
                 iconSizeDp = values[which]
                 prefs.edit().putInt("icon_size_dp", iconSizeDp).apply()
                 appAdapter.notifyDataSetChanged()
-                homeAdapter.notifyDataSetChanged()
                 refreshHome()
                 dialog.dismiss()
             }
@@ -1481,7 +2089,6 @@ class MainActivity : AppCompatActivity() {
         saveHome()
         applyFilter()
         appAdapter.notifyDataSetChanged()
-        homeAdapter.notifyDataSetChanged()
         refreshHome()
         Toast.makeText(this, "Backup restored", Toast.LENGTH_SHORT).show()
     }
@@ -1885,5 +2492,83 @@ private class FloatSpring(
         }
         onUpdate(value)
         Choreographer.getInstance().postFrameCallback(callback)
+    }
+}
+
+private enum class BoardKind { CLOCK, ICON, PILL }
+
+private class HomeBoardItem(
+    val id: String,
+    val kind: BoardKind,
+    val spanX: Int,
+    val spanY: Int,
+    var col: Int,
+    var row: Int,
+    val view: View,
+    val app: AppEntry?,
+) {
+    var badge: View? = null
+    var widthPx: Int = 0
+    var heightPx: Int = 0
+    var springX: FloatSpring? = null
+    var springY: FloatSpring? = null
+}
+
+private data class PlacedBoardItem(
+    val id: String,
+    val kind: BoardKind,
+    val spanX: Int,
+    val spanY: Int,
+    val col: Int,
+    val row: Int,
+    val app: AppEntry?,
+)
+
+private data class BoardMetrics(
+    val cellW: Float,
+    val cellH: Float,
+    val marginLeft: Float,
+    val marginTop: Float,
+    val gap: Float,
+)
+
+/** Faint 4x9 cell grid shown behind home elements while editing. */
+private class GridIndicatorView(context: Context) : View(context) {
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val density = resources.displayMetrics.density
+        val mx = 16f * density
+        val gap = 8f * density
+        val statusTop = ViewCompat.getRootWindowInsets(this)
+            ?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
+            ?: (24f * density).toInt()
+        val top = statusTop + 12f * density
+        val bottom = 16f * density
+        val cols = 4
+        val rows = 9
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cellW = (w - 2f * mx - (cols - 1) * gap) / cols
+        val cellH = (h - top - bottom - (rows - 1) * gap) / rows
+        if (cellW <= 0f || cellH <= 0f) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = maxOf(1f, density)
+            color = Color.argb(40, 128, 128, 128)
+        }
+        val radius = 12f * density
+        for (row in 0 until rows) {
+            for (col in 0 until cols) {
+                val left = mx + col * (cellW + gap)
+                val topY = top + row * (cellH + gap)
+                canvas.drawRoundRect(
+                    RectF(left, topY, left + cellW, topY + cellH),
+                    radius,
+                    radius,
+                    paint,
+                )
+            }
+        }
     }
 }
