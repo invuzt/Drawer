@@ -263,7 +263,6 @@ class MainActivity : AppCompatActivity() {
         // so adjustResize no longer shrinks the window).
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val rootFrame = findViewById<View>(R.id.rootFrame)
-        val drawerRoot = findViewById<View>(R.id.drawerRoot)
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -272,11 +271,13 @@ class MainActivity : AppCompatActivity() {
             v.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
             // Drawer card clears the status bar: statusBars inset + 12dp on top.
             val top12 = (12f * resources.displayMetrics.density).toInt()
-            drawerRoot.setPadding(
-                drawerRoot.paddingLeft,
+            // drawerPageView is the included drawer root (its own id is
+            // replaced by the include id), so its padding is the card margin.
+            drawerPageView.setPadding(
+                drawerPageView.paddingLeft,
                 bars.top + top12,
-                drawerRoot.paddingRight,
-                drawerRoot.paddingBottom,
+                drawerPageView.paddingRight,
+                drawerPageView.paddingBottom,
             )
             insets
         }
