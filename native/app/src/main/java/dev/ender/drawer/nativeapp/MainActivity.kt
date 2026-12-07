@@ -567,17 +567,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolveIcon(pkg: String): Drawable {
-        val overridden = iconOverrides[pkg]
-        if (overridden != null) {
-            if (iconCache[overridden] == null) {
-                iconCache[overridden] = runCatching {
-                    val i = packageManager.getLaunchIntentForPackage(overridden)
-                    if (i != null) packageManager.getActivityIcon(i) else packageManager.getApplicationIcon(overridden)
-                }.getOrNull() ?: packageManager.defaultActivityIcon
-            }
-            return iconCache[overridden]!!
+        val source = iconOverrides[pkg] ?: pkg
+        if (iconCache[source] == null) {
+            iconCache[source] = runCatching {
+                val i = packageManager.getLaunchIntentForPackage(source)
+                if (i != null) packageManager.getActivityIcon(i) else packageManager.getApplicationIcon(source)
+            }.getOrNull() ?: packageManager.defaultActivityIcon
         }
-        return iconCache[pkg] ?: packageManager.defaultActivityIcon
+        return iconCache[source]!!
     }
 
     private fun loadApps() {
