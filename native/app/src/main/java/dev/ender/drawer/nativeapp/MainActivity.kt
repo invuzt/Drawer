@@ -6,6 +6,8 @@ import android.app.AlarmManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.Context
+import androidx.core.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -17,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -782,6 +785,23 @@ class MainActivity : AppCompatActivity() {
     private fun createBackup() {
         val json = currentBackupJson()
         prefs.edit().putString("backup_json", json).apply()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Public media store location, so the backup outlives an uninstall.
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.Media.DISPLAY_NAME, "drawer_backup_${System.currentTimeMillis()}.json")
+                put(MediaStore.Downloads.Media.MIME_TYPE, "application/json")
+                put(MediaStore.Downloads.Media.RELATIVE_PATH, "Drawer/")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.External.CONTENT_URI, values)
+            if (uri == null) {
+                Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
+                return
+            }
+            contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                ?: run { Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show(); return }
+            Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
+            return
+        }
         val dir = getExternalFilesDir(null) ?: run {
             Toast.makeText(this, "Backup failed", Toast.LENGTH_SHORT).show()
             return
@@ -794,14 +814,41 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show()
     }
 
-    private fun restoreBackup() {
-        val json = runCatching { File(getExternalFilesDir(null), "backups/drawer_backup.json")?.readText() }
-            .getOrNull()
-            ?: prefs.getString("backup_json", null)
-            ?: run {
-                Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
-                return
+    private fun readLatestBackup(): String? {
+        val uris = mutableListOf<Uri>()
+        runCatching {
+            contentResolver.query(
+                MediaStore.Downloads.External.CONTENT_URI,
+                arrayOf(MediaStore.Downloads.Media.DISPLAY_NAME, MediaStore.Downloads.Media._ID),
+                "${MediaStore.Downloads.Media.DISPLAY_NAME} LIKE 'drawer_backup_%'",
+                null, "${MediaStore.Downloads.Media.DATE_ADDED} DESC", null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(c.getColumnIndexOrThrow(MediaStore.Downloads.Media._ID))
+                    uris.add(ContentUris.withAppendedId(MediaStore.Downloads.External.CONTENT_URI, id))
+                }
             }
+        }
+        for (uri in uris) {
+            runCatching {
+                contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+            }?.let { return it }
+        }
+        return null
+    }
+
+    private fun restoreBackup() {
+        val json = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            readLatestBackup()
+        } else {
+            runCatching { File(getExternalFilesDir(null), "backups/drawer_backup.json")?.readText() }
+                .getOrNull()
+                ?: prefs.getString("backup_json", null)
+        }
+        json ?: run {
+            Toast.makeText(this, "No backup found", Toast.LENGTH_SHORT).show()
+            return
+        }
         val jo = runCatching { JSONObject(json) }.getOrNull() ?: run {
             Toast.makeText(this, "Backup is not valid", Toast.LENGTH_SHORT).show()
             return
