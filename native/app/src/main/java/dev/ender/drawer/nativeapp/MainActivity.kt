@@ -37,8 +37,10 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.KeyEvent
 import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.View
 import android.view.ViewGroup
@@ -93,9 +95,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var alarmText: TextView
     private lateinit var batteryText: TextView
     private lateinit var drawerPageView: View
+    private lateinit var drawerCard: LinearLayout
     private lateinit var homePageView: View
 
     private val allApps = mutableListOf<AppEntry>()
+    private var currentFilteredApps: List<AppEntry> = emptyList()
     private var query: String = ""
     private var sortMode: SortMode = SortMode.RECENT
     private var hidden: MutableSet<String> = linkedSetOf()
@@ -150,7 +154,6 @@ class MainActivity : AppCompatActivity() {
     // Shared One UI easing for the pager-driven effects and icon returns:
     // cubic-bezier(0.22, 1.0, 0.36, 1.0).
     private val pagerEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
-    private var drawerCornerRadiusPx = -1f
 
     // Edit (wiggle) mode: theta(t) = A * sin(2*pi*f*t + phase) per icon,
     // A = 2 degrees, f = 3.75 Hz, phase from the icon's own package hash.
@@ -239,6 +242,16 @@ class MainActivity : AppCompatActivity() {
         alarmText = findViewById(R.id.alarmText)
         batteryText = findViewById(R.id.batteryText)
         drawerPageView = findViewById(R.id.drawerPage)
+        drawerCard = findViewById(R.id.drawerCard)
+        drawerCard.background = oneUiPanelBackground(24f)
+        drawerCard.elevation = 8f * resources.displayMetrics.density
+        drawerCard.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = 24f * resources.displayMetrics.density
+                outline.setRoundRect(0, 0, view.width, view.height, r)
+            }
+        }
+        drawerCard.clipToOutline = true
         homePageView = findViewById(R.id.homePage)
 
         homeAppsView.layoutManager = GridLayoutManager(this, 4)
@@ -250,12 +263,21 @@ class MainActivity : AppCompatActivity() {
         // so adjustResize no longer shrinks the window).
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val rootFrame = findViewById<View>(R.id.rootFrame)
+        val drawerRoot = findViewById<View>(R.id.drawerRoot)
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             // The keyboard reaches further up than the navigation bar; take whichever
             // is larger so the bottom panel floats just above the keyboard.
             v.setPadding(bars.left, 0, bars.right, maxOf(bars.bottom, ime.bottom))
+            // Drawer card clears the status bar: statusBars inset + 12dp on top.
+            val top12 = (12f * resources.displayMetrics.density).toInt()
+            drawerRoot.setPadding(
+                drawerRoot.paddingLeft,
+                bars.top + top12,
+                drawerRoot.paddingRight,
+                drawerRoot.paddingBottom,
+            )
             insets
         }
         ViewCompat.requestApplyInsets(rootFrame)
@@ -263,17 +285,6 @@ class MainActivity : AppCompatActivity() {
         pageHeightPx = resources.displayMetrics.heightPixels
         pageOffsetPx = pageHeightPx.toFloat()
         touchSlopPx = android.view.ViewConfiguration.get(this).scaledTouchSlop
-        drawerPageView.outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: Outline) {
-                val r = if (drawerCornerRadiusPx < 0f) {
-                    32f * resources.displayMetrics.density
-                } else {
-                    drawerCornerRadiusPx
-                }
-                outline.setRoundRect(0, 0, view.width, view.height, r)
-            }
-        }
-        drawerPageView.clipToOutline = true
         applyPageOffset()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -307,6 +318,25 @@ class MainActivity : AppCompatActivity() {
             }
             override fun afterTextChanged(s: Editable?) {}
         })
+        search.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO
+            ) {
+                launchTopFilteredApp()
+            } else {
+                false
+            }
+        }
+        search.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_ENTER &&
+                event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0
+            ) {
+                launchTopFilteredApp()
+            } else {
+                false
+            }
+        }
 
         homeSearchPill.setOnClickListener { openDrawerAndSearch() }
         homeSearchPill.setOnTouchListener { v, ev ->
@@ -423,6 +453,7 @@ class MainActivity : AppCompatActivity() {
     private fun goHomeInstant() {
         // Pressing Home brings this same activity forward; land on Home, not Drawer.
         stopSpring()
+        clearSearch()
         if (floatingOverlay != null) dismissFloatingMenu(immediate = true)
         if (editMode) setEditMode(false)
         pageOffsetPx = pageHeightPx.toFloat()
@@ -455,14 +486,6 @@ class MainActivity : AppCompatActivity() {
         homePageView.scaleX = zoom
         homePageView.scaleY = zoom
         homePageView.translationY = -0.04f * h * p
-        // Corner radius morphs 32dp -> the icon squircle radius (24% of the
-        // icon size) as the drawer opens.
-        val density = resources.displayMetrics.density
-        val radius = (32f + (iconSizeDp * 0.24f - 32f) * p) * density
-        if (abs(radius - drawerCornerRadiusPx) > 0.5f) {
-            drawerCornerRadiusPx = radius
-            drawerPageView.invalidateOutline()
-        }
     }
 
     private fun stepSpring(frameTimeNanos: Long) {
@@ -653,6 +676,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun snapDrawerOpen(open: Boolean, initialVelocityPxPerSec: Float = 0f) {
         stopSpring()
+        if (!open) clearSearch()
         springTargetPx = if (open) 0f else pageHeightPx.toFloat()
         isHomePage = !open
         springVelocityPxPerSec = initialVelocityPxPerSec
@@ -988,6 +1012,7 @@ class MainActivity : AppCompatActivity() {
                 SortMode.NAME -> compareBy { it.name.lowercase(Locale.getDefault()) }
             }
         )
+        currentFilteredApps = filtered
         appAdapter.submit(filtered)
     }
 
@@ -1050,10 +1075,39 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * The shared One UI panel look: a rounded card filled with the theme
+     * surface at 88% opacity and a 1dp hairline border at 15% grey.
+     */
+    private fun oneUiPanelBackground(cornerRadiusDp: Float): GradientDrawable {
+        val density = resources.displayMetrics.density
+        val surface = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerRadiusDp * density
+            setColor(Color.argb(224, Color.red(surface), Color.green(surface), Color.blue(surface)))
+            setStroke(maxOf(1, density.toInt()), Color.argb(38, 128, 128, 128))
+        }
+    }
+
     private fun resolveThemeColor(attr: Int): Int {
         val tv = TypedValue()
         theme.resolveAttribute(attr, tv, true)
         return tv.data
+    }
+
+    private fun clearSearch() {
+        if (search.text.isNotEmpty()) search.setText("")
+        search.clearFocus()
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(search.windowToken, 0)
+    }
+
+    private fun launchTopFilteredApp(): Boolean {
+        val app = currentFilteredApps.firstOrNull() ?: return false
+        val iconView = findTile(appsView, app.id)?.findViewById<View>(R.id.icon)
+        launchApp(app, iconView)
+        return true
     }
 
     private fun toggleSort() {
@@ -1144,15 +1198,9 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { dismissFloatingMenu() }
         }
 
-        val surface = resolveThemeColor(com.google.android.material.R.attr.colorSurface)
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(24f).toFloat()
-                setColor(Color.argb(224, Color.red(surface), Color.green(surface), Color.blue(surface)))
-                setStroke(dp(1f), Color.argb(38, 128, 128, 128))
-            }
+            background = oneUiPanelBackground(24f)
             setPadding(dp(18f), dp(12f), dp(18f), dp(12f))
         }
         if (title != null) {
