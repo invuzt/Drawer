@@ -15,12 +15,14 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.animation.PathInterpolator
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -215,6 +217,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateClockWidget()
+        // A tile may still be mid-pulse when its app was opened; put every tile
+        // back to rest when this screen is shown again.
+        resetTileScales(appsView)
+        resetTileScales(homeAppsView)
         refreshHomeButton()
         // Keep UI responsive; don't reload all icons on every resume.
         if (allApps.isNotEmpty()) applyFilter()
@@ -405,6 +411,15 @@ class MainActivity : AppCompatActivity() {
             val method = sbm.javaClass.getMethod("expandNotificationsPanel")
             method.isAccessible = true
             method.invoke(sbm)
+        }
+    }
+
+    private fun resetTileScales(view: RecyclerView) {
+        for (i in 0 until view.childCount) {
+            val child = view.getChildAt(i)
+            child.animate().cancel()
+            child.scaleX = 1f
+            child.scaleY = 1f
         }
     }
 
@@ -755,12 +770,67 @@ class AppVH(
     private val icon: ImageView = v.findViewById(R.id.icon)
     private val name: TextView = v.findViewById(R.id.name)
     private var item: AppEntry? = null
+    // A tap starts an app; until this instant a second tap is ignored so an
+    // opening animation cannot be interrupted by an accidental double tap.
+    private var openLockedUntil = 0L
+    private val isOpenLocked: Boolean
+        get() = SystemClock.uptimeMillis() < openLockedUntil
+
     init {
-        v.setOnClickListener { item?.let(onClick) }
+        v.setOnClickListener { item?.let { app -> animateOpen { onClick(app) } } }
         v.setOnLongClickListener { item?.let(onLongClick); true }
+        // Press-in feedback: the tile dips a little under the finger, like the
+        // icon is being held back before it springs open.
+        v.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> if (!isOpenLocked) {
+                    view.animate().cancel()
+                    view.animate().scaleX(0.90f).scaleY(0.90f).setDuration(110L)
+                        .setInterpolator(PathInterpolator(0.3f, 0f, 0.8f, 0.35f))
+                        .start()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (!isOpenLocked) {
+                    view.animate().cancel()
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(170L)
+                        .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+                        .start()
+                }
+            }
+            false
+        }
     }
+
+    /**
+     * Anticipate + pulse: the icon pulls back first, then pops past its resting
+     * size on the way into the opened app, so the launch reads as one motion.
+     */
+    private fun animateOpen(action: () -> Unit) {
+        if (isOpenLocked) return
+        openLockedUntil = SystemClock.uptimeMillis() + 400L
+        val v = itemView
+        v.animate().cancel()
+        v.animate().scaleX(0.84f).scaleY(0.84f).setDuration(90L)
+            .setInterpolator(PathInterpolator(0.3f, 0f, 1f, 1f))
+            .withEndAction {
+                action()
+                v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(140L)
+                    .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+                    .withEndAction {
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(120L)
+                            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+                            .start()
+                    }
+                    .start()
+            }
+            .start()
+    }
+
     fun bind(app: AppEntry) {
         item = app
+        openLockedUntil = 0L
+        itemView.animate().cancel()
+        itemView.scaleX = 1f
+        itemView.scaleY = 1f
         name.text = app.name
         icon.setImageDrawable(app.icon)
         val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
