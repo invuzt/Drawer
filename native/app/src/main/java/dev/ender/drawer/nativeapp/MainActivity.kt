@@ -1,6 +1,5 @@
 package dev.ender.drawer.nativeapp
 
-import android.animation.ValueAnimator
 import android.app.ActivityOptions
 import android.app.AlarmManager
 import android.app.role.RoleManager
@@ -14,6 +13,7 @@ import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -31,9 +31,11 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.VelocityTracker
+import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
 import android.view.View
 import android.view.ViewGroup
@@ -54,7 +56,10 @@ import androidx.recyclerview.widget.RecyclerView
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -97,7 +102,39 @@ class MainActivity : AppCompatActivity() {
     private var pageHeightPx: Int = 0
     private var pageOffsetPx: Float = 0f
     private var isHomePage: Boolean = true
-    private var pageAnimator: ValueAnimator? = null
+
+    // Damped spring for the pager: F = -k*x - c*v, integrated every frame.
+    // Damping ratio 0.80 (lightly underdamped) and a medium-high stiffness
+    // (omega0 ~ 27.6 rad/s) settle in roughly 400 ms with a barely-there
+    // overshoot. Grabbing the page mid-flight keeps its velocity, and
+    // releasing re-throws the spring with the finger's velocity in px/s.
+    private val springStiffness = 760f
+    private val springDampingRatio = 0.80f
+    private val springDamping = 2f * springDampingRatio * sqrt(springStiffness)
+    private var springRunning = false
+    private var springTargetPx = 0f
+    private var springVelocityPxPerSec = 0f
+    private var springLastFrameNs = 0L
+    private val springCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            stepSpring(frameTimeNanos)
+        }
+    }
+
+    // Shared One UI easing for the pager-driven effects and icon returns:
+    // cubic-bezier(0.22, 1.0, 0.36, 1.0).
+    private val pagerEase = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private var drawerCornerRadiusPx = -1f
+
+    // Edit (wiggle) mode: theta(t) = A * sin(2*pi*f*t + phase) per icon,
+    // A = 2 degrees, f = 3.75 Hz, phase from the icon's own package hash.
+    private var editMode = false
+    private var wiggleStartNs = 0L
+    private val wiggleCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            updateWiggle(frameTimeNanos)
+        }
+    }
     private var lastLaunchedId: String? = null
     private var downX: Float = 0f
     private var downY: Float = 0f
@@ -110,13 +147,13 @@ class MainActivity : AppCompatActivity() {
     private var velocityTracker: VelocityTracker? = null
 
     private val appAdapter = AppsAdapter(
-        onClick = { app, source -> launchApp(app, source) },
+        onClick = { app, source -> if (!editMode) launchApp(app, source) },
         onLongClick = { showAppMenu(it) },
         iconSizeDp = { iconSizeDp }
     )
 
     private val homeAdapter = AppsAdapter(
-        onClick = { app, source -> launchApp(app, source) },
+        onClick = { app, source -> if (!editMode) launchApp(app, source) },
         onLongClick = { showHomeAppMenu(it) },
         iconSizeDp = { iconSizeDp }
     )
@@ -197,11 +234,24 @@ class MainActivity : AppCompatActivity() {
         pageHeightPx = resources.displayMetrics.heightPixels
         pageOffsetPx = pageHeightPx.toFloat()
         touchSlopPx = android.view.ViewConfiguration.get(this).scaledTouchSlop
+        drawerPageView.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val r = if (drawerCornerRadiusPx < 0f) {
+                    32f * resources.displayMetrics.density
+                } else {
+                    drawerCornerRadiusPx
+                }
+                outline.setRoundRect(0, 0, view.width, view.height, r)
+            }
+        }
+        drawerPageView.clipToOutline = true
         applyPageOffset()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (!isHomePage) {
+                if (editMode) {
+                    setEditMode(false)
+                } else if (!isHomePage) {
                     snapDrawerOpen(false)
                 } else {
                     isEnabled = false
@@ -245,6 +295,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopSpring()
+        Choreographer.getInstance().removeFrameCallback(wiggleCallback)
         widgetHandler.removeCallbacks(widgetTicker)
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(packageReceiver) }
@@ -327,7 +379,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun goHomeInstant() {
         // Pressing Home brings this same activity forward; land on Home, not Drawer.
-        pageAnimator?.cancel()
+        stopSpring()
+        if (editMode) setEditMode(false)
         pageOffsetPx = pageHeightPx.toFloat()
         isHomePage = true
         applyPageOffset()
@@ -346,34 +399,81 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyPageOffset() {
         if (pageHeightPx <= 0) return
-        drawerPageView.translationY = pageOffsetPx
-        homePageView.translationY = 0f
+        val h = pageHeightPx.toFloat()
+        val shown = pageOffsetPx.coerceIn(0f, h)
+        drawerPageView.translationY = shown
+        // Progress 0 = Home, 1 = Drawer fully open; eased for these effects so
+        // they stay in sync with each other while the spring drives the page.
+        val p = pagerEase.getInterpolation(1f - shown / h)
+        // Parallax: the home "wallpaper" scales 1.00 -> 1.05 and drifts up a
+        // touch as the drawer rises over it.
+        val zoom = 1f + 0.05f * p
+        homePageView.scaleX = zoom
+        homePageView.scaleY = zoom
+        homePageView.translationY = -0.04f * h * p
+        // Corner radius morphs 32dp -> the icon squircle radius (24% of the
+        // icon size) as the drawer opens.
+        val density = resources.displayMetrics.density
+        val radius = (32f + (iconSizeDp * 0.24f - 32f) * p) * density
+        if (abs(radius - drawerCornerRadiusPx) > 0.5f) {
+            drawerCornerRadiusPx = radius
+            drawerPageView.invalidateOutline()
+        }
     }
 
-    private fun snapDrawerOpen(open: Boolean) {
-        pageAnimator?.cancel()
-        val target = if (open) 0f else pageHeightPx.toFloat()
-        isHomePage = !open
-        val from = pageOffsetPx
-        if (from == target) {
+    private fun stepSpring(frameTimeNanos: Long) {
+        if (!springRunning) return
+        if (springLastFrameNs == 0L) springLastFrameNs = frameTimeNanos
+        var remaining = ((frameTimeNanos - springLastFrameNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+        springLastFrameNs = frameTimeNanos
+        // Semi-implicit Euler in <= 1/240 s substeps: stable for this stiffness.
+        while (remaining > 0f) {
+            val dt = remaining.coerceAtMost(1f / 240f)
+            val accel = -springStiffness * (pageOffsetPx - springTargetPx) -
+                springDamping * springVelocityPxPerSec
+            springVelocityPxPerSec += accel * dt
+            pageOffsetPx += springVelocityPxPerSec * dt
+            remaining -= dt
+        }
+        if (abs(pageOffsetPx - springTargetPx) < 0.5f && abs(springVelocityPxPerSec) < 25f) {
+            springRunning = false
+            pageOffsetPx = springTargetPx
+            springVelocityPxPerSec = 0f
             applyPageOffset()
             return
         }
-        pageAnimator = ValueAnimator.ofFloat(from, target).apply {
-            duration = 260L
-            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
-            addUpdateListener { anim ->
-                pageOffsetPx = anim.animatedValue as Float
-                applyPageOffset()
-            }
-            start()
+        applyPageOffset()
+        Choreographer.getInstance().postFrameCallback(springCallback)
+    }
+
+    private fun stopSpring() {
+        springRunning = false
+        Choreographer.getInstance().removeFrameCallback(springCallback)
+        springLastFrameNs = 0L
+    }
+
+    private fun snapDrawerOpen(open: Boolean, initialVelocityPxPerSec: Float = 0f) {
+        stopSpring()
+        springTargetPx = if (open) 0f else pageHeightPx.toFloat()
+        isHomePage = !open
+        springVelocityPxPerSec = initialVelocityPxPerSec
+        if (abs(pageOffsetPx - springTargetPx) < 0.5f && abs(springVelocityPxPerSec) < 1f) {
+            pageOffsetPx = springTargetPx
+            springVelocityPxPerSec = 0f
+            applyPageOffset()
+            return
         }
+        springRunning = true
+        springLastFrameNs = 0L
+        Choreographer.getInstance().postFrameCallback(springCallback)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pageAnimator?.cancel()
+                // Grab the page mid-flight; its velocity lives on in the spring
+                // state until the finger's own velocity takes over on release.
+                stopSpring()
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                 downX = ev.x
@@ -423,7 +523,7 @@ class MainActivity : AppCompatActivity() {
                         vy > 700f -> false
                         else -> pageOffsetPx < pageHeightPx * 0.5f
                     }
-                    snapDrawerOpen(open)
+                    snapDrawerOpen(open, vy)
                     velocityTracker?.recycle()
                     velocityTracker = null
                     return true
@@ -469,8 +569,8 @@ class MainActivity : AppCompatActivity() {
         tile.animate().cancel()
         tile.scaleX = 1.22f
         tile.scaleY = 1.22f
-        tile.animate().scaleX(1f).scaleY(1f).setDuration(220L)
-            .setInterpolator(android.view.animation.OvershootInterpolator(1.4f))
+        tile.animate().scaleX(1f).scaleY(1f).setDuration(400L)
+            .setInterpolator(pagerEase)
             .start()
     }
 
@@ -481,6 +581,38 @@ class MainActivity : AppCompatActivity() {
             if (holder is AppVH && holder.appId == pkg) return child
         }
         return null
+    }
+
+    private fun setEditMode(on: Boolean) {
+        if (editMode == on) return
+        editMode = on
+        if (on) {
+            wiggleStartNs = 0L
+            Choreographer.getInstance().postFrameCallback(wiggleCallback)
+            Toast.makeText(this, "Editing icons — Back or Done editing to finish", Toast.LENGTH_SHORT).show()
+        } else {
+            Choreographer.getInstance().removeFrameCallback(wiggleCallback)
+            wiggleStartNs = 0L
+            for (rv in listOf(appsView, homeAppsView)) {
+                for (i in 0 until rv.childCount) rv.getChildAt(i).rotation = 0f
+            }
+        }
+    }
+
+    private fun updateWiggle(frameTimeNanos: Long) {
+        if (!editMode) return
+        if (wiggleStartNs == 0L) wiggleStartNs = frameTimeNanos
+        val t = (frameTimeNanos - wiggleStartNs) / 1_000_000_000f
+        val amplitudeDeg = 2f
+        val omega = (2.0 * PI * 3.75).toFloat()
+        for (rv in listOf(appsView, homeAppsView)) {
+            for (i in 0 until rv.childCount) {
+                val child = rv.getChildAt(i)
+                val holder = rv.getChildViewHolder(child) as? AppVH ?: continue
+                child.rotation = amplitudeDeg * sin(omega * t + holder.wigglePhase)
+            }
+        }
+        Choreographer.getInstance().postFrameCallback(wiggleCallback)
     }
 
     private fun refreshHome() {
@@ -753,6 +885,7 @@ class MainActivity : AppCompatActivity() {
         val items = arrayOf(
             if (hiddenCount > 0) "Hidden apps ($hiddenCount)" else "Hidden apps",
             "Icon size",
+            if (editMode) "Done editing" else "Edit mode",
             "Refresh apps",
             "Settings"
         )
@@ -762,8 +895,9 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> showHiddenApps()
                     1 -> showIconSizeDialog()
-                    2 -> loadApps()
-                    3 -> showSettings()
+                    2 -> setEditMode(!editMode)
+                    3 -> loadApps()
+                    4 -> showSettings()
                 }
             }
             .show()
@@ -961,6 +1095,9 @@ class AppVH(
     private val icon: ImageView = v.findViewById(R.id.icon)
     private val name: TextView = v.findViewById(R.id.name)
     private var item: AppEntry? = null
+    // Wiggle phase in [0, 2*pi), derived from the package name so each icon
+    // swings independently and keeps its phase across rebinds.
+    var wigglePhase: Float = 0f
     val appId: String?
         get() = item?.id
     // A tap starts an app; until this instant a second tap is ignored so an
@@ -988,8 +1125,8 @@ class AppVH(
                     longPressed = false
                     if (event.actionMasked == MotionEvent.ACTION_CANCEL || wasLongPress) {
                         view.animate().cancel()
-                        view.animate().scaleX(1f).scaleY(1f).setDuration(170L)
-                            .setInterpolator(PathInterpolator(0.2f, 0f, 0f, 1f))
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(350L)
+                            .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
                             .start()
                     }
                 }
@@ -1108,11 +1245,13 @@ class AppVH(
 
     fun bind(app: AppEntry) {
         item = app
+        wigglePhase = ((app.id.hashCode() and 0xFFFF).toFloat() / 65535f) * (2f * PI.toFloat())
         openLockedUntil = 0L
         longPressed = false
         itemView.animate().cancel()
         itemView.scaleX = 1f
         itemView.scaleY = 1f
+        itemView.rotation = 0f
         name.text = app.name
         val size = (iconSizeDp() * itemView.resources.displayMetrics.density).toInt()
         icon.setImageDrawable(toRoundedIcon(app.icon, size))
