@@ -1,34 +1,49 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Home search pill (Material 3 Expressive / Gemini-style): a 54dp capsule
+     centred in its board cell (the board spans the full width minus the
+     16dp grid margins), 22dp icons, 16dp horizontal padding, 12dp gaps. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/homeSearchPill"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/search_pill_bg"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:paddingStart="15dp"
-    android:paddingEnd="15dp">
+    android:layout_height="match_parent">
 
-    <ImageView
-        android:layout_width="19dp"
-        android:layout_height="19dp"
-        android:contentDescription="@null"
-        android:src="@drawable/ic_search" />
+    <LinearLayout
+        android:id="@+id/pillBar"
+        android:layout_width="match_parent"
+        android:layout_height="54dp"
+        android:layout_gravity="center_vertical"
+        android:background="@drawable/search_pill_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp">
 
-    <TextView
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="9dp"
-        android:layout_weight="1"
-        android:text="Search apps"
-        android:textColor="?attr/colorOnSurfaceVariant"
-        android:textSize="15sp" />
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_search" />
 
-    <TextView
-        android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:gravity="center"
-        android:text="⋯"
-        android:textColor="?attr/colorOnSurfaceVariant"
-        android:textSize="16sp" />
-</LinearLayout>
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:text="Search apps"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:textSize="16sp" />
+
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_mic" />
+
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:layout_marginStart="12dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_sparkles" />
+    </LinearLayout>
+</FrameLayout>

@@ -16,6 +16,7 @@ import android.graphics.LinearGradient
 import android.graphics.RenderEffect
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.ShapeDrawable
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -93,6 +94,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var appsView: RecyclerView
     private lateinit var search: EditText
     private lateinit var homeSearchPill: View
+    private var homeSearchPillBar: View? = null
     private lateinit var homeBoard: FrameLayout
     private var gridIndicatorView: GridIndicatorView? = null
     private var snapPreviewView: View? = null
@@ -1166,6 +1168,15 @@ class MainActivity : AppCompatActivity() {
         applyFilter()
     }
 
+    private fun setPillInk(alpha: Int) {
+        val bar = homeSearchPillBar ?: return
+        bar.foreground = if (alpha <= 0) {
+            null
+        } else {
+            ShapeDrawable().apply { paint.color = Color.argb(alpha, 0, 0, 0) }
+        }
+    }
+
     private fun openDrawerAndSearch() {
         snapDrawerOpen(true)
         drawerPageView.postDelayed({
@@ -1575,6 +1586,14 @@ class MainActivity : AppCompatActivity() {
                 if (!::homeSearchPill.isInitialized) {
                     val inflated = LayoutInflater.from(this).inflate(R.layout.widget_search_pill, homeBoard, false)
                     homeSearchPill = inflated
+                    homeSearchPillBar = inflated.findViewById(R.id.pillBar)
+                    homeSearchPillBar?.outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            val r = 28f * resources.displayMetrics.density
+                            outline.setRoundRect(0, 0, view.width, view.height, r)
+                        }
+                    }
+                    homeSearchPillBar?.clipToOutline = true
                     inflated.setOnClickListener { if (!editMode) openDrawerAndSearch() }
                 }
                 homeSearchPill
@@ -1745,12 +1764,21 @@ class MainActivity : AppCompatActivity() {
                 item.springX?.cancel()
                 item.springY?.cancel()
                 if (item.kind == BoardKind.PILL && !editMode) {
+                    setPillInk(31)
                     pillPressSpring?.cancel()
                     val v = item.view
-                    pillPressSpring = FloatSpring(v.scaleX, 0.96f, 1200f, 0.80f) { s ->
+                    pillPressSpring = FloatSpring(v.scaleX, 0.97f, 1200f, 0.80f) { s ->
                         v.scaleX = s; v.scaleY = s
                     }.also { it.start() }
                 }
+                return editMode
+            }
+            MotionEvent.ACTION_HOVER_ENTER -> {
+                if (item.kind == BoardKind.PILL && !editMode) setPillInk(20)
+                return editMode
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                if (item.kind == BoardKind.PILL && !editMode) setPillInk(0)
                 return editMode
             }
             MotionEvent.ACTION_MOVE -> {
@@ -1789,6 +1817,7 @@ class MainActivity : AppCompatActivity() {
                 val vx = boardTracker?.xVelocity ?: 0f
                 val vy = boardTracker?.yVelocity ?: 0f
                 if (item.kind == BoardKind.PILL && !editMode) {
+                    setPillInk(0)
                     pillPressSpring?.cancel()
                     val v = item.view
                     pillPressSpring = FloatSpring(v.scaleX, 1f, 1200f, 0.80f) { s ->
